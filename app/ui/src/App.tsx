@@ -1868,13 +1868,15 @@ export default function App({ backend }: { backend: Backend }) {
       {histList.length > 0 && (
         <div className="qsrow">
           <span className="qslab">Recent</span>
-          {histList.slice(0, 6).map((q) => (
-            <button key={q} className="qs-chip" tabIndex={-1}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => { setQuery(q); histAt.current = -1; inputRef.current?.focus(); }}>
-              {q}
-            </button>
-          ))}
+          <div className="pillclip">
+            {histList.slice(0, 6).map((q) => (
+              <button key={q} className="qs-chip" tabIndex={-1}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { setQuery(q); histAt.current = -1; inputRef.current?.focus(); }}>
+                {q}
+              </button>
+            ))}
+          </div>
           <button className="qs-clear" tabIndex={-1} aria-label="Clear recent searches"
                   onMouseDown={(e) => e.preventDefault()} onClick={() => { clearHistory(); inputRef.current?.focus(); }}>
             Clear
@@ -1884,13 +1886,15 @@ export default function App({ backend }: { backend: Backend }) {
       {!tryHidden && (
       <div className="qsrow">
         <span className="qslab">Try</span>
-        {EXAMPLE_QUERIES.map((q) => (
-          <button key={q} className="qs-chip ex" tabIndex={-1}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { setQuery(q); histAt.current = -1; inputRef.current?.focus(); }}>
-            {q}
-          </button>
-        ))}
+        <div className="pillclip">
+          {EXAMPLE_QUERIES.map((q) => (
+            <button key={q} className="qs-chip ex" tabIndex={-1}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { setQuery(q); histAt.current = -1; inputRef.current?.focus(); }}>
+              {q}
+            </button>
+          ))}
+        </div>
         <button className="qs-clear" tabIndex={-1} aria-label="Hide suggestions" title="Hide suggestions"
                 onMouseDown={(e) => e.preventDefault()} onClick={() => { hideTry(); inputRef.current?.focus(); }}>
           Hide
@@ -1922,21 +1926,25 @@ export default function App({ backend }: { backend: Backend }) {
   };
   const frow = (
     <nav className="frow" role="tablist" aria-label="File type filter">
-      {FILTERS.filter((f) => f.id !== "settings" || effFilter === "settings").map((f) => {
-        const n = countOf(f.id);
-        return (
-          <button key={f.id} role="tab" aria-selected={effFilter === f.id} tabIndex={-1}
-                  className={"fc" + (effFilter === f.id ? " on" : "") + (n === 0 ? " zero" : "")}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    const k = parsed.chips.find((c) => c.type === "kind");
-                    if (k && parsed.kind !== f.id) dropChip(k.key); // a tab click overrides the kind found in the text; the same kind is already in force
-                    setFilter(f.id); inputRef.current?.focus();
-                  }}>
-            {f.label}{n !== undefined && n > 0 && <i className={countsStale ? "stale" : undefined} title={n.toLocaleString("en-US")}>{chipCount(n)}</i>}
-          </button>
-        );
-      })}
+      {/* the kind pills clip in one line (only what fits) instead of wrapping; the row-end
+          controls below stay pinned, so the drive chip can never be pushed out of the window */}
+      <div className="pillclip">
+        {FILTERS.filter((f) => f.id !== "settings" || effFilter === "settings").map((f) => {
+          const n = countOf(f.id);
+          return (
+            <button key={f.id} role="tab" aria-selected={effFilter === f.id} tabIndex={-1}
+                    className={"fc" + (effFilter === f.id ? " on" : "") + (n === 0 ? " zero" : "")}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const k = parsed.chips.find((c) => c.type === "kind");
+                      if (k && parsed.kind !== f.id) dropChip(k.key); // a tab click overrides the kind found in the text; the same kind is already in force
+                      setFilter(f.id); inputRef.current?.focus();
+                    }}>
+              {f.label}{n !== undefined && n > 0 && <i className={countsStale ? "stale" : undefined} title={n.toLocaleString("en-US")}>{chipCount(n)}</i>}
+            </button>
+          );
+        })}
+      </div>
       <span className="sp" />
       {full && models.running && (
         <button className="sortb" tabIndex={-1} title="Downloading the search-by-meaning models (one time). Click for details."

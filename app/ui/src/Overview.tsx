@@ -475,7 +475,8 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
         }
         return (
           <section key={s.id} className={"ov-sec s-" + s.id} aria-label={s.title}>
-            <SectionHead s={s} expanded={expanded} loading={!!loading && (expanded || !!s.count)} onBack={onBack} onExpand={onExpand} onToggleWeak={onToggleWeak} onToggleFold={onToggleFold} />
+            {/* the home tiles need no visible label (aria-label keeps it for readers) */}
+            {s.id !== "mostused" && <SectionHead s={s} expanded={expanded} loading={!!loading && (expanded || !!s.count)} onBack={onBack} onExpand={onExpand} onToggleWeak={onToggleWeak} onToggleFold={onToggleFold} />}
             {s.fold && !s.items.length ? null : s.id === "images" || s.id === "namepics" ? (
               // A sparse grid has its full length from the start; its data comes by chunk near the view (onView).
               <Windowed scrollRef={scrollRef} count={secSize(s)} className="grid photos picgrid" style={gridStyle}

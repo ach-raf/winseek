@@ -32,7 +32,7 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 
 /* ---- filter row ---- */
 /* popup gutter: chips start at var(--sp-4), the same x as the search field above and the rows below */
-.frow { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: wrap; padding: 0 var(--sp-4) var(--sp-3); border-bottom: 1px solid var(--line); }
+.frow { display: flex; align-items: center; gap: 6px; flex: none; flex-wrap: nowrap; padding: 0 var(--sp-4) var(--sp-3); border-bottom: 1px solid var(--line); }
 /* .fc (filter chip) lives in base.css — one definition for the archetype; active = the row's only accent */
 .dseg { display: inline-flex; padding: 2px; border-radius: 8px; background: var(--seg-track); }
 .dseg button { height: 24px; padding: 0 9px; border-radius: 6px; font-size: 0.75rem; font-weight: 600; color: var(--fg3); }
@@ -46,6 +46,8 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; padding: var(--sp-1) var(--sp-2) 10px; }
 .spacer-v { position: relative; width: 100%; }
 .sh { display: flex; align-items: baseline; gap: 8px; padding: var(--sp-3) var(--sp-2) 5px; font-size: 0.75rem; font-weight: 600; color: var(--fg3); }
+/* home tiles run headless (no "Most used" label): the section picks up the head's top padding itself */
+.s-mostused:not(:has(.sh)) { padding-top: var(--sp-3); }
 .sh small { font-weight: 400; font-size: 0.75rem; margin-left: auto; display: inline-flex; align-items: baseline; gap: 10px; }
 .sh .more { font: inherit; font-weight: 500; color: var(--fg2); padding: 0 2px; border-radius: 4px; }
 .sh .more:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
@@ -78,12 +80,11 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 /* Home suggestions: recent searches (clearable) + static "Try" examples; both fill the search box.
  * Chips are buttons that act on the query — never filter chips (.fc), never info chips (.qchip). */
 .qsug { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2) var(--sp-2) 0; }
-.qsrow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.qsrow { display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0; }
 .qslab { flex: none; font-size: 0.75rem; font-weight: 600; color: var(--fg3); }
 /* A row with its own Clear pins it to the top-right edge (a "clear all" action, not the last chip):
- * the chips then wrap freely underneath and Clear can never orphan onto its own line at the far
- * left (the full-window home with six long recent searches). The reservation keeps a wrapping chip
- * from sliding under the button; rows without an action (Try) keep the plain flow. */
+ * the chips run in one .pillclip line that fades out at that reservation's edge, so Clear stays
+ * on the row's right in every width; rows without an action (Try) keep the plain flow. */
 .qsrow:has(.qs-clear) { position: relative; padding-right: 56px; }
 .qs-chip { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   border: 0; background: var(--bg3); color: var(--fg2); font-size: 0.75rem; padding: 4px 11px; border-radius: 999px; cursor: pointer; }
@@ -280,20 +281,24 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .ctx-menu.row-menu .ctx-keys { margin-left: auto; padding-left: 22px; display: inline-flex; gap: 3px; color: var(--fg3); }
 .ctx-menu.row-menu .ctx-sep { height: 1px; flex: none; margin: 4px 6px; background: var(--line); }
 
+/* Pill rows never wrap — window and full alike: one line, only what fits. .pillclip is the row's
+   elastic clip: its pills keep their size (flex none) and the ones past the edge fade out instead
+   of squashing or wrapping to a second line. The fade zone lives in the wrapper's own right
+   padding, so a row whose pills all fit never shows one. The row-end controls (sort, drive,
+   Clear/Hide) stay pinned and never clipped — the old second-line wrap existed to protect them;
+   the clip does that without the extra line. */
+.pillclip { display: flex; align-items: center; gap: inherit; flex: 0 1 auto; min-width: 0; overflow: hidden; padding-right: 16px;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent);
+          mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent); }
 /* filter row must never push the drive selector out of the window */
 .frow { gap: 4px; }
-.frow .fc { padding: 0 9px; gap: 5px; flex: 0 1 auto; min-width: 0; }
+.frow .fc { padding: 0 9px; gap: 5px; flex: none; }
 .frow .dseg { flex: none; }
 .frow .dseg button { padding: 0 8px; }
+.frow .sortb, .frow .dpick { flex: none; }
 /* compact popup (780px): tighter chips so every count fits whole instead of clipping */
 .shell:not(.full) .frow { gap: 2px; }
 .shell:not(.full) .frow .fc { padding: 0 8px; gap: 4px; }
-/* the popup is one row by design: the kind chips shrink (ellipsis) as the elastic buffer, while
-   the sort chip and the drive chip never wrap or shrink — they stay pinned at the row's end */
-.shell:not(.full) .frow { flex-wrap: nowrap; }
-.shell:not(.full) .frow .sortb, .shell:not(.full) .frow .dpick { flex: none; }
-/* a row that cannot fit (scaled-down popup, fitted tiny full window) wraps to a second line —
-   clipping the drive chip out of the window is what made its menu unusable */
 
 /* ---- compact rows (full window): one line per file with a Location column, like a file manager ---- */
 .colh.dense, .shell.full .vlist.dense .row { grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, 1fr) 72px 104px 76px; }
