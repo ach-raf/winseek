@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use winseek_index::{now_filetime, Index, MetaKey, NONE, Query, RankSet, Rollup, SlotSet, VolKind};
+use winseek_index::{now_filetime, Index, MetaKey, Query, RankSet, Rollup, SlotSet, VolKind, NONE};
 use winseek_ipc::{
     ChangeKind, Hit, Monitor, Response, Sort, UsageDetail, UsageEntry, UsageTree, UsageType,
     VolumeState, VolumeStatus,
@@ -214,8 +214,7 @@ impl ExcludeSet {
         while cur != NONE && depth < EXCLUDE_WALK_MAX {
             depth += 1;
             let name = ix.name(cur);
-            if self.seg_lens.contains(&name.len())
-                && self.seg_names.contains(&name.to_lowercase())
+            if self.seg_lens.contains(&name.len()) && self.seg_names.contains(&name.to_lowercase())
             {
                 let path = normalize_root(&ix.full_path(i));
                 return self.paths.iter().any(|p| under(&path, p));
@@ -2056,8 +2055,14 @@ mod tests {
         let (total, hits, _) = search_excluding(&sh, "jpg", 0, 100, Sort::NameAsc, &ex);
         assert_eq!(total, 3, "the subtree goes, both look-alikes stay");
         let got = names(hits);
-        assert!(got.iter().any(|p| p.ends_with(r"Ph\Skipped 2\c.jpg")), "{got:?}");
-        assert!(got.iter().any(|p| p.ends_with(r"Other\Skipped\d.jpg")), "{got:?}");
+        assert!(
+            got.iter().any(|p| p.ends_with(r"Ph\Skipped 2\c.jpg")),
+            "{got:?}"
+        );
+        assert!(
+            got.iter().any(|p| p.ends_with(r"Other\Skipped\d.jpg")),
+            "{got:?}"
+        );
         assert!(got.iter().any(|p| p.ends_with(r"Other\e.jpg")), "{got:?}");
         // The excluded folder's own row goes too; the same-named folder under Other and the
         // name look-alike "Skipped 2" stay.

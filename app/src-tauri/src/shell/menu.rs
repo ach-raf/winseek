@@ -143,7 +143,12 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
         if is_dir {
             let _ = AppendMenuW(menu.0, MF_SEPARATOR, 0, None);
             let label = super::wide("Never index this folder");
-            let _ = AppendMenuW(menu.0, MF_STRING, ID_NEVER_INDEX as usize, PCWSTR(label.as_ptr()));
+            let _ = AppendMenuW(
+                menu.0,
+                MF_STRING,
+                ID_NEVER_INDEX as usize,
+                PCWSTR(label.as_ptr()),
+            );
         }
         let _ = ClientToScreen(hwnd, &mut pt);
         let _sub = Subclass::install(hwnd, &target)?;
