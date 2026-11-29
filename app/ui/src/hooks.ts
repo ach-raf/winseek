@@ -13,9 +13,10 @@ export function cleanPath(path: string): string {
 }
 
 /** Never index `path` again (skipped folders): saved into the scopes' exclude list, its already
- *  indexed files are forgotten at once, and every name search stops showing the subtree. Reads
- *  the status fresh (the shared cache can be seconds old; saving a stale include would unpark
- *  a folder the user just unchecked). `already` = it was on the list, nothing was written. */
+ *  indexed files are forgotten at once and it drops out of search by meaning (name search is
+ *  untouched — skipping is an indexing decision, not a hide-from-results one). Reads the status
+ *  fresh (the shared cache can be seconds old; saving a stale include would unpark a folder the
+ *  user just unchecked). `already` = it was on the list, nothing was written. */
 export async function skipFolder(backend: Backend, qc: QueryClient, path: string): Promise<{ path: string; forgotten: number; already: boolean }> {
   const clean = cleanPath(path);
   const t1 = await backend.tier1Status();

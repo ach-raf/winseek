@@ -1647,7 +1647,7 @@ export default function App({ backend }: { backend: Backend }) {
   }, [backend, t1, refreshT1, fail]);
   /** Save a whole new skipped list (the Settings card adds and removes). `msg` flashes when the
    *  save forgot something already indexed; a removal forgets nothing and stays quiet. The lists
-   *  re-run at once: the skipped subtree drops out of the results on the spot. */
+   *  re-run at once: the folder's files drop out of the meaning results on the spot. */
   const setExcluded = useCallback((exclude: string[], msg: string) => {
     backend.tier1SetScopes(t1?.include ?? [], exclude).then((n) => {
       refreshT1();

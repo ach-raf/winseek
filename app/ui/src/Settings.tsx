@@ -121,7 +121,7 @@ function ExcludedFolders({ t1, onExcluded }: { t1: Tier1Status | null; onExclude
   const remove = (p: string) => onExcluded(exclude.filter((x) => x !== p), "Indexing again — the crawler picks it up");
   return (
     <Grp id="excluded" title={`Skipped folders${exclude.length > 0 ? ` · ${exclude.length}` : ""}`}
-         note={<>Files in these folders leave the index at once and never turn up in search. The same works anywhere: right-click a folder in the results and pick “Never index this folder”.</>}>
+         note={<>winseek stops reading these folders for search by meaning — their files drop out of the meaning results at once. Name search still finds them. The same works anywhere: right-click a folder in the results and pick “Never index this folder”.</>}>
       <div className="grow addrow">
         <input className="gin" value={text} onChange={(e) => { setText(e.target.value); setBad(null); }} placeholder="Add a folder to skip, e.g. C:\Users\you\Documents\Sports Interactive" aria-label="Add a skipped folder"
                spellCheck={false} autoComplete="off"

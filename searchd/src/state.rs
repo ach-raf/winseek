@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use winseek_index::{now_filetime, Index, MetaKey, Query, RankSet, Rollup, SlotSet, VolKind, NONE};
+use winseek_index::{now_filetime, Index, MetaKey, Query, RankSet, Rollup, SlotSet, VolKind};
 use winseek_ipc::{
     ChangeKind, Hit, Monitor, Response, Sort, UsageDetail, UsageEntry, UsageTree, UsageType,
     VolumeState, VolumeStatus,
@@ -129,30 +129,16 @@ enum SortClass {
 
 type CacheKey = (String, SortClass);
 
-/// Parent steps the subtree test climbs at most, mirroring the index's own chain bound.
-const EXCLUDE_WALK_MAX: usize = 128;
-
 /// The paths a search leaves out, ready to test records against. Most records are rejected on
 /// the name's byte length alone; only a record whose lowercase name is one of the excluded
-/// names has its full path built and compared. Every entry also excludes its whole subtree
-/// (the skipped-folders feature passes folder paths): spotting that without building every
-/// record's path is the parent walk — an ancestor whose name is an excluded folder's name
-/// opens the gate, and only then is the full path compared against the prefixes.
+/// names has its full path built and compared.
 struct ExcludeSet {
     /// Normalised full paths (lowercase, `\`, no trailing separator), sorted: also the cache key.
     paths: Vec<String>,
-    /// Lowercase names of the excluded entries (for the exact-path prefilter).
     names: HashSet<String>,
     /// Byte lengths of the excluded names as written and lowercased (they differ only for a
     /// few non-ASCII letters), so a name of any other length is skipped without folding.
     lens: HashSet<usize>,
-    /// The same normalised paths, kept for the subtree test (`under`): non-empty only when
-    /// exclusion subtrees are in play, and the parent walk then runs per candidate.
-    prefixes: Vec<String>,
-    /// Lowercase names of the prefixes' last segments + their byte lengths: the cheap gate
-    /// for the parent walk (an ancestor name of any other length is skipped without folding).
-    seg_names: HashSet<String>,
-    seg_lens: HashSet<usize>,
 }
 
 impl ExcludeSet {
@@ -174,21 +160,7 @@ impl ExcludeSet {
             lens.insert(lower.len());
             names.insert(lower);
         }
-        let mut seg_names = HashSet::new();
-        let mut seg_lens = HashSet::new();
-        for p in &paths {
-            let seg = p.rsplit('\\').next().unwrap_or(p);
-            seg_lens.insert(seg.len());
-            seg_names.insert(seg.to_string());
-        }
-        ExcludeSet {
-            prefixes: paths.clone(),
-            paths,
-            names,
-            lens,
-            seg_names,
-            seg_lens,
-        }
+        ExcludeSet { paths, names, lens }
     }
 
     fn is_empty(&self) -> bool {
@@ -196,33 +168,6 @@ impl ExcludeSet {
     }
 
     fn holds(&self, ix: &Index, i: u32) -> bool {
-        if self.prefixes.is_empty() {
-            let name = ix.name(i);
-            return self.lens.contains(&name.len())
-                && self.names.contains(&name.to_lowercase())
-                && self
-                    .paths
-                    .binary_search(&normalize_root(&ix.full_path(i)))
-                    .is_ok();
-        }
-        // Subtree test: an ancestor whose name is an excluded folder's name is the cheap
-        // signal; only then is the record's path built and matched against the prefixes.
-        // A shared name alone means nothing (same name, other folder), it just opens the gate —
-        // and once the path is built the verdict is final, so the walk stops there.
-        let mut cur = ix.parent(i);
-        let mut depth = 0usize;
-        while cur != NONE && depth < EXCLUDE_WALK_MAX {
-            depth += 1;
-            let name = ix.name(cur);
-            if self.seg_lens.contains(&name.len()) && self.seg_names.contains(&name.to_lowercase())
-            {
-                let path = normalize_root(&ix.full_path(i));
-                return self.paths.iter().any(|p| under(&path, p));
-            }
-            cur = ix.parent(cur);
-        }
-        // No excluded ancestor: the record can still be an exactly excluded path (the
-        // excluded folder's own row, say) — the usual name prefilter keeps that cheap.
         let name = ix.name(i);
         self.lens.contains(&name.len())
             && self.names.contains(&name.to_lowercase())
@@ -2014,75 +1959,6 @@ mod tests {
         let (total, hits, _) = search_excluding(&sh, "jpg", 0, 2, Sort::NameAsc, &ex);
         assert_eq!(total, 9);
         assert!(names(hits)[0].ends_with(r"Ph\a.jpg"));
-    }
-
-    /// A skipped folder (the scopes-exclude list arrives as a plain entry of the same exclude
-    /// field) hides its whole subtree before paging: children and the folder row itself go,
-    /// a name that only extends it (`Skipped 2`) and a same-named folder under another parent
-    /// stay, and windows still tile the remaining stream exactly.
-    #[test]
-    fn excluded_folder_hides_its_whole_subtree_before_paging() {
-        let sh = shared();
-        let mut b = IndexBuilder::new(true);
-        b.add_volume(b'E', 5);
-        b.volume_mut(b'E').unwrap().kind = VolKind::Folder;
-        replace(&sh, b.finish());
-        let up = |rel: &str, is_dir: bool| PathOp::Upsert {
-            rel: rel.into(),
-            is_dir,
-            size: if is_dir { 0 } else { 10 },
-            mtime: 100,
-        };
-        apply_paths(
-            &sh,
-            b'E',
-            &[
-                up(r"Ph\Skipped\a.jpg", false),
-                up(r"Ph\Skipped\nested\b.jpg", false),
-                up(r"Ph\Skipped 2\c.jpg", false),
-                up(r"Other\Skipped\d.jpg", false),
-                up(r"Other\e.jpg", false),
-            ],
-        );
-        let names = |hits: Vec<Hit>| {
-            hits.iter()
-                .map(|h| h.path.as_str().to_string())
-                .collect::<Vec<_>>()
-        };
-        let (total, _, _) = search(&sh, "jpg", 0, 100, Sort::NameAsc);
-        assert_eq!(total, 5);
-        let ex = vec![r"E:\Ph\Skipped".to_string()];
-        let (total, hits, _) = search_excluding(&sh, "jpg", 0, 100, Sort::NameAsc, &ex);
-        assert_eq!(total, 3, "the subtree goes, both look-alikes stay");
-        let got = names(hits);
-        assert!(
-            got.iter().any(|p| p.ends_with(r"Ph\Skipped 2\c.jpg")),
-            "{got:?}"
-        );
-        assert!(
-            got.iter().any(|p| p.ends_with(r"Other\Skipped\d.jpg")),
-            "{got:?}"
-        );
-        assert!(got.iter().any(|p| p.ends_with(r"Other\e.jpg")), "{got:?}");
-        // The excluded folder's own row goes too; the same-named folder under Other and the
-        // name look-alike "Skipped 2" stay.
-        let (total, hits, _) = search_excluding(&sh, "Skipped", 0, 100, Sort::NameAsc, &ex);
-        assert_eq!(total, 2);
-        let got = names(hits);
-        assert!(got.iter().any(|p| p.ends_with(r"Other\Skipped")), "{got:?}");
-        assert!(got.iter().any(|p| p.ends_with(r"Ph\Skipped 2")), "{got:?}");
-        assert!(!got.iter().any(|p| p == "E:\\Ph\\Skipped"), "{got:?}");
-        let ex2 = vec![r"e:/ph/skipped/".to_string()];
-        assert_eq!(
-            search_excluding(&sh, "jpg", 0, 100, Sort::NameAsc, &ex2).0,
-            3
-        );
-        // Windows of 2 tile the remaining stream exactly, whatever offset.
-        for off in 0..4u32 {
-            let (_, page, _) = search_excluding(&sh, "jpg", off, 2, Sort::NameAsc, &ex);
-            let want = 3usize.saturating_sub(off as usize).min(2);
-            assert_eq!(page.len(), want, "@{off}");
-        }
     }
 
     #[test]
