@@ -52,7 +52,7 @@ export function RowMenu({ menu, canRename, onAction, onClose }: {
           click from reaching the row underneath (a native context menu passes no click either). */}
       <div className="ctx-scrim" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
            onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onClose(); }} />
-      <div className="ctx-menu" popover="auto" style={pos} role="menu" aria-label="Actions for the selection" ref={listRef}
+      <div className="ctx-menu row-menu" popover="auto" style={pos} role="menu" aria-label="Actions for the selection" ref={listRef}
            onKeyDown={onKey} onToggle={(e) => { if (e.newState === "closed") onClose(); }}>
         {acts.map((a) => a.sep ? (
           <div key={a.id} role="separator" className="ctx-sep" />
