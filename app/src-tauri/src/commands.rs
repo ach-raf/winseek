@@ -1,6 +1,5 @@
 use crate::source::{Hit, NameSource, SearchResult, VolumeStatus};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -313,25 +312,21 @@ pub fn open_terminal(dir: String) -> Result<(), String> {
     }
 }
 
+/// The file's full path on the clipboard (Ctrl+Shift+C, the preview rail's button, the row
+/// menu). Async + the in-app Win32 writer on purpose: this used to be a sync command that ran
+/// clip.exe and blocked in `child.wait()` — sync commands run on the main thread, so the whole
+/// window froze for as long as clip.exe waited out whatever else held the clipboard (a selected
+/// text copy in the preview was enough): the "copy path hangs the window" report, 2026-11-29.
 #[tauri::command]
-pub fn copy_path(path: String) -> Result<(), String> {
-    // clip.exe accepts UTF-16LE with BOM on stdin.
-    let mut child = Command::new("clip.exe")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let mut buf: Vec<u8> = vec![0xFF, 0xFE];
-    for u in path.encode_utf16() {
-        buf.extend_from_slice(&u.to_le_bytes());
-    }
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
-        .write_all(&buf)
-        .map_err(|e| e.to_string())?;
-    child.wait().map_err(|e| e.to_string())?;
-    Ok(())
+pub async fn copy_path(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    path: String,
+) -> Result<(), String> {
+    crate::shell::on_main(&app, move || {
+        let hwnd = crate::shell::window_hwnd(&window)?;
+        crate::shell::copy_path_text(hwnd, &path)
+    })
 }
 
 /// The running app's version (Settings › General): the workspace/Cargo version the exe was built from.

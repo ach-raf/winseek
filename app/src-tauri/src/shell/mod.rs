@@ -99,6 +99,13 @@ pub async fn copy_text_html(
     })
 }
 
+/// A path on the clipboard as plain text — the one writer for every copy-path route
+/// (commands::copy_path, launch_copy). The in-app Win32 writer with its bounded open retry,
+/// never the old clip.exe subprocess whose wait blocked the UI thread.
+pub(crate) fn copy_path_text(hwnd: HWND, path: &str) -> Result<(), String> {
+    clipboard::copy_text_html(hwnd, path, None)
+}
+
 #[tauri::command]
 pub async fn recycle(
     app: AppHandle,

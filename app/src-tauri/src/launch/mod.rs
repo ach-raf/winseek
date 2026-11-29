@@ -711,7 +711,13 @@ pub async fn launch_copy(app: AppHandle, id: String) -> Result<(), String> {
             }
             Target::Cmd { .. } => item.id.clone(),
         };
-        crate::commands::copy_path(target)
+        // Same writer as commands::copy_path (it stopped being callable directly when it went
+        // async for the window/handle args). This task already runs off the main thread, but
+        // the clipboard write itself belongs on the main STA like every other shell call.
+        crate::shell::on_main(&app.clone(), move || {
+            let (hwnd, _) = crate::shell::popup_hwnd(&app)?;
+            crate::shell::copy_path_text(hwnd, &target)
+        })
     })
     .await
     .and_then(|r| r)
