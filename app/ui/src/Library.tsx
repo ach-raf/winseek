@@ -157,9 +157,10 @@ export default function Library({ backend, embedded = false, tab: tabProp, chrom
   const setExcluded = useCallback((exclude: string[], msg: string) => {
     backend.tier1SetScopes(t1?.include ?? [], exclude).then((n) => {
       refreshT1();
+      setEpoch((e) => e + 1); // this window's lists re-run with the folder's rows gone
       if (n > 0) flash(`${msg} ${n} indexed file${n === 1 ? "" : "s"} forgotten`);
     }).catch(fail);
-  }, [backend, t1, refreshT1, flash, fail]);
+  }, [backend, t1, refreshT1, setEpoch, flash, fail]);
   const pauseIndexing = useCallback((p: boolean) => {
     backend.tier1Pause(p).then(refreshT1).catch(fail);
   }, [backend, refreshT1, fail]);

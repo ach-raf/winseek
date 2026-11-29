@@ -1646,13 +1646,15 @@ export default function App({ backend }: { backend: Backend }) {
     backend.tier1SetScopes(include, t1?.exclude ?? []).then(refreshT1).catch(fail);
   }, [backend, t1, refreshT1, fail]);
   /** Save a whole new skipped list (the Settings card adds and removes). `msg` flashes when the
-   *  save forgot something already indexed; a removal forgets nothing and stays quiet. */
+   *  save forgot something already indexed; a removal forgets nothing and stays quiet. The lists
+   *  re-run at once: the skipped subtree drops out of the results on the spot. */
   const setExcluded = useCallback((exclude: string[], msg: string) => {
     backend.tier1SetScopes(t1?.include ?? [], exclude).then((n) => {
       refreshT1();
+      setEpoch((e) => e + 1);
       if (n > 0) flash(`${msg} ${n} indexed file${n === 1 ? "" : "s"} forgotten`);
     }).catch(fail);
-  }, [backend, t1, refreshT1, flash, fail]);
+  }, [backend, t1, refreshT1, setEpoch, flash, fail]);
   const removeFolder = useCallback((path: string) => {
     backend.tier1RemoveFolder(path).then(refreshT1).catch(fail);
   }, [backend, refreshT1, fail]);
