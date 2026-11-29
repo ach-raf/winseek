@@ -4,7 +4,7 @@ use super::{fileop, shell_item, MenuGuard};
 use windows::core::{Interface, PCSTR, PCWSTR, PSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
 use windows::Win32::UI::Shell::{
     BHID_SFUIObject, DefSubclassProc, IContextMenu, IContextMenu2, IContextMenu3,
     RemoveWindowSubclass, SetWindowSubclass, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_NORMAL,
@@ -109,8 +109,10 @@ fn verb_of(cm: &IContextMenu, offset: usize) -> String {
     String::from_utf8_lossy(&buf[..n]).to_lowercase()
 }
 
-/// `x`,`y` are physical client-area pixels of `hwnd`.
-pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, String> {
+/// `x`,`y` are physical client-area pixels of `origin` (the window the menu was invoked from).
+/// `host` is the hidden menu-owner window on this menu thread: it receives the menu's messages and
+/// briefly takes the foreground so TrackPopupMenu behaves (KB1357889); `origin` gets it back below.
+pub(super) fn show(host: HWND, origin: HWND, path: &str, x: f64, y: f64) -> Result<String, String> {
     let item = shell_item(path)?;
     // SAFETY: valid item; the bound handler is an owned COM object.
     let cm: IContextMenu =
@@ -120,8 +122,10 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
         cm3: cm.cast().ok(),
     };
 
-    // SAFETY: GetKeyState is a plain query.
-    let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+    // GetAsyncKeyState, not GetKeyState: this thread never pumped the right-click, so its
+    // thread-local keyboard state would be stale.
+    // SAFETY: GetAsyncKeyState is a plain query.
+    let shift = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } < 0;
     let mut flags = CMF_NORMAL | CMF_CANRENAME;
     if shift {
         flags |= CMF_EXTENDEDVERBS;
@@ -131,7 +135,7 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
         x: x.round() as i32,
         y: y.round() as i32,
     };
-    // SAFETY: menu is owned by MenuGuard; subclass removed by Subclass drop; all COM calls on the main STA.
+    // SAFETY: menu is owned by MenuGuard; subclass removed by Subclass drop; all COM calls on this STA.
     let cmd = unsafe {
         let menu = MenuGuard(CreatePopupMenu().map_err(|e| e.to_string())?);
         cm.QueryContextMenu(menu.0, 0, ID_FIRST, ID_LAST, flags)
@@ -150,18 +154,24 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
                 PCWSTR(label.as_ptr()),
             );
         }
-        let _ = ClientToScreen(hwnd, &mut pt);
-        let _sub = Subclass::install(hwnd, &target)?;
-        let _ = SetForegroundWindow(hwnd);
-        TrackPopupMenuEx(
+        let _ = ClientToScreen(origin, &mut pt);
+        let _sub = Subclass::install(host, &target)?;
+        let _ = SetForegroundWindow(host);
+        let picked = TrackPopupMenuEx(
             menu.0,
             (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
             pt.x,
             pt.y,
-            hwnd,
+            host,
             None,
         )
-        .0 as u32
+        .0 as u32;
+        // The menu is gone: hand the foreground back to the real window so the frontend's
+        // refocus() lands on an active window (the host is invisible, so nothing flickers).
+        if !SetForegroundWindow(origin).as_bool() {
+            eprintln!("winseek: could not restore foreground after the shell menu");
+        }
+        picked
     };
     if cmd == 0 {
         return Ok("cancelled".into());
@@ -173,7 +183,7 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
     match verb_of(&cm, offset as usize).as_str() {
         "rename" => return Ok("rename".into()),
         "delete" => {
-            fileop::recycle(hwnd, &[path.to_string()])?;
+            fileop::recycle(origin, &[path.to_string()])?;
             return Ok("deleted".into());
         }
         _ => {}
@@ -182,7 +192,7 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
     let info = CMINVOKECOMMANDINFOEX {
         cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
         fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE,
-        hwnd,
+        hwnd: origin,
         lpVerb: PCSTR(verb),
         lpVerbW: PCWSTR(verb as *const u16),
         nShow: SW_SHOWNORMAL.0,

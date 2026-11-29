@@ -1,5 +1,6 @@
 //! Windows shell integration for the popup: icons/thumbnails, clipboard, file ops, context menu, drag.
-//! Menu/drag/clipboard/file-op COM work runs on the main (STA) thread; icon work never does.
+//! Drag/clipboard/file-op COM work runs on the main (STA) thread; the shell context menu runs on a
+//! dedicated STA thread of its own; icon work never blocks anything.
 
 mod clipboard;
 pub mod deeplink;
@@ -11,11 +12,14 @@ pub mod thumbstream;
 
 use std::sync::mpsc;
 use tauri::{AppHandle, WebviewWindow};
-use windows::core::PCWSTR;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
     IShellItem, SHCreateItemFromParsingName, SHObjectProperties, SHOP_FILEPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// Per-thread COM STA init; uninitialises on drop only if this call initialised it.
@@ -71,6 +75,66 @@ pub(crate) fn on_main<T: Send + 'static>(
     })
     .map_err(|e| e.to_string())?;
     rx.recv().map_err(|e| e.to_string())?
+}
+
+/// Run `f` on a short-lived STA thread that owns a hidden message window, and wait for the result.
+/// The shell context menu runs here, NOT on the main thread: building a shell menu loads every
+/// registered handler DLL (OneDrive, Adobe, WinCDEmu, …) into this process, and one of those
+/// stalling used to freeze the main loop — Windows then killed the whole app as AppHangB1
+/// (2026-11-27 crash report). On its own thread the worst case is one parked thread and a stuck
+/// menu; the app itself keeps running.
+pub(crate) fn on_menu_thread<T: Send + 'static>(
+    f: impl FnOnce(HWND) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("shell-menu".into())
+        .spawn(move || {
+            let _com = ComGuard::init();
+            let host = match menu_host_window() {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("winseek: menu host window failed: {e}");
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            };
+            let r = f(host);
+            // SAFETY: window created by this very thread; the menu work finished before this.
+            unsafe {
+                let _ = DestroyWindow(host);
+            }
+            let _ = tx.send(r);
+        });
+    spawned.map_err(|e| format!("spawning shell-menu thread: {e}"))?;
+    // Blocks until the menu is dismissed — that is already the frontend's promise semantics.
+    rx.recv()
+        .map_err(|e| format!("shell-menu thread lost: {e}"))?
+}
+
+/// A hidden STATIC window on the calling thread: TrackPopupMenu's owner. The menu needs a window
+/// on its own thread to receive WM_MEASUREITEM / WM_DRAWITEM / WM_INITMENUPOPUP / WM_MENUCHAR
+/// (the subclass forwards them to the shell's IContextMenu2/3); the system STATIC class spares us
+/// a window-class registration of our own, and WS_EX_TOOLWINDOW keeps it out of alt-tab.
+fn menu_host_window() -> Result<HWND, String> {
+    // SAFETY: plain window creation; STATIC is a system class, no registration needed.
+    unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -133,19 +197,34 @@ pub async fn rename_path(app: AppHandle, path: String, new_name: String) -> Resu
 
 #[tauri::command]
 pub async fn show_context_menu(
-    app: AppHandle,
     window: WebviewWindow,
     path: String,
     x: f64,
     y: f64,
 ) -> Result<String, String> {
-    on_main(&app.clone(), move || {
-        let hwnd = window_hwnd(&window)?;
-        let w = window;
-        let scale = w.scale_factor().map_err(|e| e.to_string())?;
-        let _modal = crate::popup::ModalGuard::new();
-        menu::show(hwnd, &path, x * scale, y * scale)
-    })
+    let hwnd = window_hwnd(&window)?;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    // Held from before the menu opens until its result is back: while the hidden menu host owns
+    // the foreground, a blur must not hide the popup underneath.
+    let _modal = crate::popup::ModalGuard::new();
+    eprintln!("winseek: shell menu on its own thread for {path}");
+    // HWND is a raw pointer (not Send); the handle value crosses the thread boundary as isize.
+    let origin_addr = hwnd.0 as isize;
+    let r = on_menu_thread(move |host| {
+        // SAFETY: same handle value, borrowed for the menu's lifetime on the menu thread.
+        menu::show(
+            host,
+            HWND(origin_addr as *mut _),
+            &path,
+            x * scale,
+            y * scale,
+        )
+    });
+    match &r {
+        Ok(result) => eprintln!("winseek: shell menu -> {result}"),
+        Err(e) => eprintln!("winseek: shell menu failed: {e}"),
+    }
+    r
 }
 
 #[tauri::command]
