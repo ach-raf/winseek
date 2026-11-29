@@ -45,7 +45,9 @@ export const KEYMAP: KeyDef[] = [
 
   // ---- popup: the query
   { id: "popup.filterTab", keys: ["Tab"], label: "Cycle type filter (Shift+Tab back)", scope: "popup", group: "Query" },
-  { id: "popup.filterJump", keys: ["Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8"], label: "Type filter: All, Apps, Settings, Images, Docs, Video, Audio, Folders", scope: "popup", group: "Query" },
+  // Alt+N jumps by position in App.tsx's FILTERS (Alt+1..Alt+9 fit; the 10th tab, Folders, has
+  // no key — Alt+10 cannot be typed — so the label says to use its chip).
+  { id: "popup.filterJump", keys: ["Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9"], label: "Type filter: All, By meaning, Files, Apps, Settings, Pictures, Documents, Video, Audio (Folders: use its chip)", scope: "popup", group: "Query" },
   { id: "popup.sort", keys: ["Alt+S"], label: "Next sort order (Alt+Shift+S back)", scope: "popup", group: "Query" },
   { id: "popup.chipRemove", keys: ["Backspace"], label: "Remove the last filter chip (caret at start)", scope: "popup", group: "Query" },
   { id: "popup.history", keys: ["Alt+Up", "Alt+Down"], label: "Previous / next search", scope: "popup", group: "Query" },
