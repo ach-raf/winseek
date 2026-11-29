@@ -272,6 +272,11 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 /* this menu sits on the canvas (--bg), so its hover is --menu-hover: one step off the canvas in
    whichever direction the theme raises (menus on --bg2 hover --bg3 instead — one step off theirs) */
 .ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--menu-hover); outline: 0; }
+/* the selection actions menu (RowMenu): verb on the left, its shortcut keycaps pinned right,
+   and hairline dividers between the action groups */
+.ctx-menu button { display: flex; align-items: center; gap: 8px; }
+.ctx-menu .ctx-keys { margin-left: auto; padding-left: 22px; display: inline-flex; gap: 3px; color: var(--fg3); }
+.ctx-menu .ctx-sep { height: 1px; flex: none; margin: 4px 6px; background: var(--line); }
 
 /* filter row must never push the drive selector out of the window */
 .frow { gap: 4px; }

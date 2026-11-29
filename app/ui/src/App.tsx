@@ -14,6 +14,7 @@ import { Settings } from "./Settings";
 import { isToggleKey, shellClass, toggleMode, type ViewMode } from "./viewMode";
 import { Preview, type PreviewApi } from "./Preview";
 import { LaunchMenu } from "./LaunchMenu";
+import { RowMenu } from "./RowMenu";
 import { KeyHints } from "./Hint";
 import { SemanticHint, pathKey, semAccepts, whyName } from "./Semantic";
 import { HitRow, Overview, LaunchPreview, launchVerb, type ItemHandlers } from "./Overview";
@@ -274,6 +275,10 @@ export default function App({ backend }: { backend: Backend }) {
   const [launchMenu, setLaunchMenu] = useState<{ hit: LaunchHit; x: number; y: number; home?: boolean } | null>(null);
   const [menuIdx, setMenuIdx] = useState(0); // roving focus in the launcher menu
   const menuRef = useRef<HTMLDivElement>(null);
+  // The selection's actions menu (Ctrl+K, "More", Menu key): the app's own verbs with their
+  // shortcut keycaps — the native Windows menu cannot show those, so the shortcuts used to be
+  // cheat-sheet-only knowledge. `idx` is the list row for rename/recycle (undefined = overview).
+  const [rowMenu, setRowMenu] = useState<{ hit: Hit; x: number; y: number; idx: number | undefined } | null>(null);
   useEffect(() => {
     setMenuIdx(0);
     // Opening with the keyboard must not steal the caret: focus the first item, the search box
@@ -1262,6 +1267,20 @@ export default function App({ backend }: { backend: Backend }) {
     }).catch(fail);
   }, [backend, qc, flash, pushUndo, fail]);
 
+  /** Recycle the selection — the Delete key and the actions menu share this one path: the first
+   *  call arms ("press Delete again", 4 s), the next one recycles (undo-able). */
+  const recycleSelection = useCallback(() => {
+    if (!current) return;
+    if (!delArm) {
+      armDel();
+      flash(`Press Delete again to move “${current.name}” to the Recycle Bin`, false, 4000);
+      return;
+    }
+    disarmDel();
+    if (curIdx !== undefined) void doRecycle(curIdx);
+    else backend.recycle([current.path]).then(() => { pushUndo({ kind: "recycle", paths: [current.path] }, "Moved to Recycle Bin"); ownRemoved([current.path]); }).catch(fail);
+  }, [current, delArm, armDel, disarmDel, curIdx, doRecycle, backend, pushUndo, ownRemoved, flash, fail]);
+
   const openMenu = useCallback(async (i: number, x: number, y: number) => {
     const h = rowsRef.current[i];
     if (!h) return;
@@ -1333,12 +1352,42 @@ export default function App({ backend }: { backend: Backend }) {
     refocus();
   }, [backend, flash, fail, refocus, ownRemoved, onSkipFolder]);
 
+  /** One row of the selection's actions menu: every verb is the exact callback its shortcut
+   *  already runs (act, the Delete key's recycle, F2's rename) — the menu adds no second
+   *  mutation path, it is another door into the same ones. */
+  const onRowMenuAction = useCallback((id: string) => {
+    const m = rowMenu;
+    if (!m) return;
+    setRowMenu(null);
+    switch (id) {
+      case "open": void act("open", m.hit); break;
+      case "reveal": void act("reveal", m.hit); break;
+      case "copyPath": void act("copy", m.hit); break;
+      case "copyName": { // the Ctrl+Alt+C branch, verbatim
+        const dot = m.hit.name.lastIndexOf(".");
+        const base = m.hit.is_dir || dot <= 0 ? m.hit.name : m.hit.name.slice(0, dot);
+        backend.copyTextHtml(base).then(() => flash("Name copied")).catch(fail);
+        break;
+      }
+      case "copyFile": backend.copyFiles([m.hit.path]).then(() => flash("File copied")).catch(fail); break;
+      case "rename": setRenaming(true); break;
+      case "recycle": recycleSelection(); break;
+      case "properties": backend.showProperties(m.hit.path).catch(fail); break;
+      case "neverIndex": onSkipFolder(m.hit.path); break;
+      case "windowsMenu": // the shell's own menu for everything not listed (Open with, Send to, …)
+        if (m.idx !== undefined) void openMenu(m.idx, m.x, m.y);
+        else void openSemMenu(m.hit.path, m.x, m.y);
+        break;
+    }
+  }, [rowMenu, act, backend, flash, fail, recycleSelection, onSkipFolder, openMenu, openSemMenu]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing) return; // an IME-confirming Enter/Escape belongs to the composition, not the app
       if (renaming) return;
       if ((e.target as HTMLElement | null)?.closest?.(".setup")) return; // the setup panel's own inputs / buttons
       if (launchMenu && e.key !== "Escape") return; // the launcher menu owns the keyboard (B5)
+      if (rowMenu && e.key !== "Escape") return; // the actions menu owns the keyboard, same deal
       const inp = inputRef.current;
       const inInput = !!inp && document.activeElement === inp;
       const hasSelection = inInput && inp!.selectionStart !== inp!.selectionEnd;
@@ -1346,16 +1395,17 @@ export default function App({ backend }: { backend: Backend }) {
       const menuAtSelection = () => {
         const el = listRef.current;
         if (!el || !current) return;
+        if (ovItem?.calc !== undefined) return; // no file actions on a calculator row (More hides on it too)
         if (overview) {
           const sr = ovRef.current?.querySelector('[data-sel="1"]')?.getBoundingClientRect();
           if (!sr) return;
           const x = sr.left + Math.min(120, sr.width / 2), y = sr.top + sr.height / 2;
           if (ovItem?.launch) { setLaunchMenu({ hit: ovItem.launch, x, y, home: ovItem.section === "mostused" }); return; }
-          if (curIdx !== undefined) void openMenu(curIdx, x, y); else void openSemMenu(current.path, x, y);
+          setRowMenu({ hit: current, x, y, idx: curIdx });
           return;
         }
         const r = el.getBoundingClientRect();
-        void openMenu(sel, r.left + 120, r.top + 4 + sel * rowH - voffRef.current + rowH / 2);
+        setRowMenu({ hit: current, x: r.left + 120, y: r.top + 4 + sel * rowH - voffRef.current + rowH / 2, idx: curIdx });
       };
       menuAtRef.current = menuAtSelection;
       const ovStep = (dir: Parameters<typeof ovMove>[2]) => { e.preventDefault(); navigated.current = true; ovGo(ovMove(ov.nav, osel, dir, gridCols)); };
@@ -1542,15 +1592,7 @@ export default function App({ backend }: { backend: Backend }) {
         case "Delete":
           if (atEnd && current && !ovItem?.launch) { // launch rows: nothing to delete
             e.preventDefault();
-            // Are-you-sure: the first Delete arms ("press Delete again"), the second recycles.
-            if (!delArm) {
-              armDel();
-              flash(`Press Delete again to move “${current.name}” to the Recycle Bin`, false, 4000);
-              break;
-            }
-            disarmDel();
-            if (curIdx !== undefined) void doRecycle(curIdx);
-            else backend.recycle([current.path]).then(() => { pushUndo({ kind: "recycle", paths: [current.path] }, "Moved to Recycle Bin"); ownRemoved([current.path]); }).catch(fail);
+            recycleSelection(); // arms on the first press ("press Delete again"), recycles on the next
           }
           break;
         case "z": case "Z":
@@ -1570,7 +1612,7 @@ export default function App({ backend }: { backend: Backend }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [move, sel, viewH, act, current, curIdx, query, pvOpen, filter, selCount, goPage, setQuickLook, backend, renaming, flash, fail, doRecycle, doUndo, openMenu, openSemMenu, ownRemoved, refreshT1, refocus, openLibrary, overview, ov.nav, osel, ovItem, ovGo, expand, pushUndo, launchAct, armed, delArm, armDel, disarmDel, launchMenu, cheat, guide, openStatus, parsed.chips, dropChip, sort, effSort, recordQuery, full, page, gridCols, setSort, cycleSort, parsed.kind, rowH]);
+  }, [move, sel, viewH, act, current, curIdx, query, pvOpen, filter, selCount, goPage, setQuickLook, backend, renaming, flash, fail, doRecycle, doUndo, openMenu, openSemMenu, ownRemoved, refreshT1, refocus, openLibrary, overview, ov.nav, osel, ovItem, ovGo, expand, pushUndo, launchAct, armed, delArm, armDel, disarmDel, launchMenu, rowMenu, recycleSelection, cheat, guide, openStatus, parsed.chips, dropChip, sort, effSort, recordQuery, full, page, gridCols, setSort, cycleSort, parsed.kind, rowH]);
 
   useEffect(() => {
     const noMenu = (e: Event) => e.preventDefault();
@@ -2060,7 +2102,10 @@ export default function App({ backend }: { backend: Backend }) {
       {canPreview && <><button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => setQuickLook(!pvOpen)}>{pvOpen ? "Close preview" : "Preview"} <kbd>Space</kbd></button><span className="vr" /></>}
       <button className="act pri" tabIndex={-1} onMouseDown={keep} onClick={() => enter(false, false)}>{primary} <kbd>{"↵"}</kbd></button>
       {second && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep} onClick={second.run}>{second.label} {second.keys.map((k) => <kbd key={k}>{k}</kbd>)}</button></>}
-      {!isCalcSel && <button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => menuAtRef.current()} title="Rename (F2), Recycle (Del), Copy path, Properties and more">More <kbd>Ctrl</kbd><kbd>K</kbd></button>}
+      {!isCalcSel && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep}
+          onClick={() => { if (launchSelHit) void launchAct(launchSelHit, "copy"); else void act("copy", current); }}
+          title="Put the full path on the clipboard">Copy path <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>C</kbd></button></>}
+      {!isCalcSel && <button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => menuAtRef.current()} title="Rename, Recycle, Copy path, Properties — every action with its shortcut">More <kbd>Ctrl</kbd><kbd>K</kbd></button>}
     </>
   ) : null;
 
@@ -2219,7 +2264,7 @@ export default function App({ backend }: { backend: Backend }) {
 
         {full && page === "search" && !showPanel && (
           <footer className="abar abar-full">
-            <KeyHints items={[["↑ ↓", "Move"], ["Space", "Preview"], ["↵", "Open"], ["Ctrl ↵", "Reveal"], ["F2", "Rename"], ["Del", "Recycle"], ["Ctrl K", "More"], ["Tab", "Filter type"], ["Alt S", "Sort"], ["F1", "All keys"]]} />
+            <KeyHints items={[["↑ ↓", "Move"], ["Space", "Preview"], ["↵", "Open"], ["Ctrl ↵", "Reveal"], ["Ctrl ⇧ C", "Copy path"], ["F2", "Rename"], ["Del", "Recycle"], ["Ctrl K", "More"], ["Tab", "Type"], ["Alt S", "Sort"], ["F1", "All keys"]]} />
           </footer>
         )}
         {!full && (
@@ -2265,6 +2310,10 @@ export default function App({ backend }: { backend: Backend }) {
         onHide={() => hideLaunch(launchMenu.hit)}
         onClose={() => { setLaunchMenu(null); refocus(); }}
       />}
+
+      {rowMenu && <RowMenu menu={rowMenu} canRename={curIdx !== undefined && !ovItem?.launch}
+                           onAction={onRowMenuAction}
+                           onClose={() => { setRowMenu(null); refocus(); }} />}
 
       <Shortcuts scope="popup" open={cheat} bindings={hotkeyBindings} onClose={() => setCheat(false)} />
 
