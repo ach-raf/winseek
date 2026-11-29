@@ -807,7 +807,7 @@ export const mockBackend: Backend = {
       kinds.map(async (f) => (await this.search({ query, offset: 0, limit: 0, sort: "rel", filter: f })).total)
     );
   },
-  async search({ query, offset, limit, sort, filter, exclude }) {
+  async search({ query, offset, limit, sort, filter, exclude: perCall }) {
     const t0 = performance.now();
     // ?big=9000000: every typed search matches that many synthetic rows (row N is "file 000000N"), to exercise
     // the huge-list path (scrollbar jumps, paging, eviction) without a real index.
@@ -841,8 +841,9 @@ export const mockBackend: Backend = {
     }
     else m.sort((a, b) => Number(b.lower.startsWith(terms[0] ?? "")) - Number(a.lower.startsWith(terms[0] ?? "")) || a.lower.length - b.lower.length); // "rel" only gets here with terms (empty became "date" above)
     // `exclude` leaves paths out before the window and the total, like the name index: each
-    // entry hides the path itself and everything under it (skipped folders).
-    const ex = (exclude ?? []).map(normPath);
+    // entry hides the path itself and everything under it. Like the real command, the saved
+    // skipped folders ride along on every search, next to whatever this call asked to drop.
+    const ex = [...(perCall ?? []), ...exclude].map(normPath);
     const skipped = (p: string) => { const n = normPath(p); return ex.some((x) => n === x || n.startsWith(x + "\\")); };
     const rows = ex.length ? m.filter((e) => !skipped(e.path)) : m;
     const syn = !all.some(isRangeTerm) && animeMatches(terms, exts, filter) // not with size / date chips
