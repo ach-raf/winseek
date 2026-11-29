@@ -14,7 +14,7 @@ import { Collections } from "./Collections";
 import { Cleanup } from "./Cleanup";
 import { Sidebar, type Page } from "./Sidebar";
 import { Settings } from "./Settings";
-import { useTier1, useModels, useSettled, useStoredSection, useStoredValue, useDebouncedValue } from "./hooks";
+import { skipFolder, useTier1, useModels, useSettled, useStoredSection, useStoredValue, useDebouncedValue } from "./hooks";
 import { combos, matches } from "./keymap";
 import { Shortcuts } from "./Shortcuts";
 import { useConfirm } from "./Confirm";
@@ -154,6 +154,12 @@ export default function Library({ backend, embedded = false, tab: tabProp, chrom
   const removeFolder = useCallback((path: string) => {
     backend.tier1RemoveFolder(path).then(refreshT1).catch(fail);
   }, [backend, refreshT1, fail]);
+  const setExcluded = useCallback((exclude: string[], msg: string) => {
+    backend.tier1SetScopes(t1?.include ?? [], exclude).then((n) => {
+      refreshT1();
+      if (n > 0) flash(`${msg} ${n} indexed file${n === 1 ? "" : "s"} forgotten`);
+    }).catch(fail);
+  }, [backend, t1, refreshT1, flash, fail]);
   const pauseIndexing = useCallback((p: boolean) => {
     backend.tier1Pause(p).then(refreshT1).catch(fail);
   }, [backend, refreshT1, fail]);
@@ -193,7 +199,14 @@ export default function Library({ backend, embedded = false, tab: tabProp, chrom
     reveal: (p) => { backend.revealPath(p).catch(fail); },
     copy: (p) => { backend.copyPath(p).then(() => flash("Path copied")).catch(fail); },
     menu: (p, x, y) => {
-      backend.showContextMenu(p, x, y).then((r) => { if (r === "deleted") trashed([p]); }).catch(fail);
+      backend.showContextMenu(p, x, y).then((r) => {
+        if (r === "deleted") trashed([p]);
+        else if (r === "never_index") {
+          skipFolder(backend, qc, p).then(({ forgotten, already }) => {
+            flash(already ? "Already skipped — manage it in Settings › Indexing" : forgotten > 0 ? `Skipped — ${forgotten} indexed file${forgotten === 1 ? "" : "s"} forgotten` : "Skipped");
+          }).catch(fail);
+        }
+      }).catch(fail);
     },
     recycle: async (paths) => {
       if (paths.length === 0) return false;
@@ -205,7 +218,7 @@ export default function Library({ backend, embedded = false, tab: tabProp, chrom
         return true;
       } catch (e) { fail(e); return false; }
     },
-  }), [backend, fail, flash, trashed, askConfirm]);
+  }), [backend, qc, fail, flash, trashed, askConfirm]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -356,7 +369,7 @@ export default function Library({ backend, embedded = false, tab: tabProp, chrom
       <Sidebar page={showSettings ? "settings" : tab} onPage={onPage} status={status} />
       <div className="main-col">
         {showSettings ? (
-          <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onPause={pauseIndexing}
+          <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onExcluded={setExcluded} onPause={pauseIndexing}
                     onSetup={goBack} onClose={() => setShowSettings(false)} onHide={() => void backend.hide()}
                     onLibrary={() => setShowSettings(false)}
                     section={settingsSection} onSection={setSettingsSection} onError={fail} embedded escHint="back to the library" />

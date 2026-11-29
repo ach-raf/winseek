@@ -840,9 +840,11 @@ export const mockBackend: Backend = {
       m.sort((a, b) => (ty(a).localeCompare(ty(b)) || a.lower.localeCompare(b.lower)) * (s === "type" ? 1 : -1));
     }
     else m.sort((a, b) => Number(b.lower.startsWith(terms[0] ?? "")) - Number(a.lower.startsWith(terms[0] ?? "")) || a.lower.length - b.lower.length); // "rel" only gets here with terms (empty became "date" above)
-    // `exclude` leaves paths out before the window and the total, like the name index.
-    const ex = new Set((exclude ?? []).map(normPath));
-    const rows = ex.size ? m.filter((e) => !ex.has(normPath(e.path))) : m;
+    // `exclude` leaves paths out before the window and the total, like the name index: each
+    // entry hides the path itself and everything under it (skipped folders).
+    const ex = (exclude ?? []).map(normPath);
+    const skipped = (p: string) => { const n = normPath(p); return ex.some((x) => n === x || n.startsWith(x + "\\")); };
+    const rows = ex.length ? m.filter((e) => !skipped(e.path)) : m;
     const syn = !all.some(isRangeTerm) && animeMatches(terms, exts, filter) // not with size / date chips
       ? Array.from(ex, animeAt).filter((n) => n >= 0).sort((a, b) => a - b) : null;
     const head = rows.slice(offset, offset + limit).map(toHit);
@@ -900,7 +902,12 @@ export const mockBackend: Backend = {
     console.info("[mock] rename", path, "->", np);
     return np;
   },
-  async showContextMenu(path, x, y) { console.info("[mock] context menu", path, x, y); return "cancelled"; },
+  async showContextMenu(path, x, y) {
+    console.info("[mock] context menu", path, x, y);
+    // ?neverindex=1: the menu's own "Never index this folder" row answers, so scripts can drive the skip flow
+    if (params.get("neverindex") === "1") return "never_index";
+    return "cancelled";
+  },
   async showProperties(path) { console.info("[mock] properties", path); },
   async openTerminal(dir) { console.info("[mock] terminal in", dir); },
   async startDrag(paths) { console.info("[mock] start drag", paths); return "none"; },
@@ -999,7 +1006,17 @@ export const mockBackend: Backend = {
       (d, ix, all) => !inc.some((i) => i.toLowerCase() === d.toLowerCase())
         && all.findIndex((x) => x.toLowerCase() === d.toLowerCase()) === ix,
     );
+    const prev = exclude;
     include = [...inc]; exclude = [...exc];
+    // A folder that just moved into `exclude` has its already-indexed files forgotten at once,
+    // like the backend (the mock counts its corpus rows under the fresh prefixes).
+    const fresh = exc.filter((p) => !prev.some((x) => x.toLowerCase() === p.toLowerCase()));
+    if (!fresh.length) return 0;
+    const under = (path: string, root: string) => {
+      const n = normPath(path), r = normPath(root);
+      return n === r || n.startsWith(r + "\\");
+    };
+    return DB.filter((e) => !e.dir && fresh.some((p) => under(e.path, p))).length;
   },
   async tier1RemoveFolder(path) {
     await sleep(30);

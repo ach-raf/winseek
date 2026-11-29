@@ -1,11 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "./format";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { DEFAULT_GROUPS } from "./modelRows";
 import { NO_HITS, runSemantic, semPlan, semPlaceholder, type SemanticState } from "./semanticLogic";
 import { qk } from "./qk";
 import { parseSection, type SettingsSection } from "./settingsNav";
 import type { Backend, Filter, ModelGroup, ModelsPlan, ModelsProgress, Tier1Status } from "./types";
+
+/** A pasted or picked path as the backend scopes store it: quotes and trailing separators off. */
+export function cleanPath(path: string): string {
+  return path.trim().replace(/^"(.*)"$/, "$1").replace(/[\\/]+$/, "");
+}
+
+/** Never index `path` again (skipped folders): saved into the scopes' exclude list, its already
+ *  indexed files are forgotten at once, and every name search stops showing the subtree. Reads
+ *  the status fresh (the shared cache can be seconds old; saving a stale include would unpark
+ *  a folder the user just unchecked). `already` = it was on the list, nothing was written. */
+export async function skipFolder(backend: Backend, qc: QueryClient, path: string): Promise<{ path: string; forgotten: number; already: boolean }> {
+  const clean = cleanPath(path);
+  const t1 = await backend.tier1Status();
+  const cur = t1.exclude ?? [];
+  if (!clean || cur.some((x) => x.toLowerCase() === clean.toLowerCase())) return { path: clean, forgotten: 0, already: true };
+  const forgotten = await backend.tier1SetScopes(t1.include ?? [], [...cur, clean]);
+  await qc.invalidateQueries({ queryKey: qk.t1 });
+  return { path: clean, forgotten, already: false };
+}
+
+/** Undo of `skipFolder`: back into the index (the crawler picks the folder up on its own). */
+export async function unskipFolder(backend: Backend, qc: QueryClient, path: string): Promise<void> {
+  const t1 = await backend.tier1Status();
+  const cur = t1.exclude ?? [];
+  await backend.tier1SetScopes(t1.include ?? [], cur.filter((x) => x.toLowerCase() !== path.toLowerCase()));
+  await qc.invalidateQueries({ queryKey: qk.t1 });
+}
 
 
 /** Tier 1 (semantic layer) status, owned by react-query: one shared cache entry for every consumer

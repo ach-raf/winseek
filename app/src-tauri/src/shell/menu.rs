@@ -11,13 +11,16 @@ use windows::Win32::UI::Shell::{
     CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_VERBA, SEE_MASK_UNICODE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, SetForegroundWindow, TrackPopupMenuEx, SW_SHOWNORMAL, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
+    AppendMenuW, CreatePopupMenu, SetForegroundWindow, TrackPopupMenuEx, MF_SEPARATOR, MF_STRING,
+    SW_SHOWNORMAL, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
+    WM_MENUCHAR,
 };
 
 const SUBCLASS_ID: usize = 0x5753_4D45; // "WSME"
 const ID_FIRST: u32 = 1;
 const ID_LAST: u32 = 0x7FFF;
+/// Winseek's own entry ("Never index this folder"), outside the shell's id range.
+const ID_NEVER_INDEX: u32 = 0x8001;
 
 /// Menu-message targets for owner-drawn / lazily populated shell submenus (Send to, Open with).
 struct MsgTarget {
@@ -134,6 +137,14 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
         cm.QueryContextMenu(menu.0, 0, ID_FIRST, ID_LAST, flags)
             .ok()
             .map_err(|e| e.to_string())?;
+        // Winseek's own last row for folders: the folder goes out of the index (skipped
+        // folders). Nothing the shell offers says this, and it only makes sense for a folder.
+        let is_dir = std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
+        if is_dir {
+            let _ = AppendMenuW(menu.0, MF_SEPARATOR, 0, None);
+            let label = super::wide("Never index this folder");
+            let _ = AppendMenuW(menu.0, MF_STRING, ID_NEVER_INDEX as usize, PCWSTR(label.as_ptr()));
+        }
         let _ = ClientToScreen(hwnd, &mut pt);
         let _sub = Subclass::install(hwnd, &target)?;
         let _ = SetForegroundWindow(hwnd);
@@ -149,6 +160,9 @@ pub(super) fn show(hwnd: HWND, path: &str, x: f64, y: f64) -> Result<String, Str
     };
     if cmd == 0 {
         return Ok("cancelled".into());
+    }
+    if cmd == ID_NEVER_INDEX {
+        return Ok("never_index".into());
     }
     let offset = cmd - ID_FIRST;
     match verb_of(&cm, offset as usize).as_str() {

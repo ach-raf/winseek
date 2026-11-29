@@ -26,7 +26,7 @@ import * as qh from "./queryHistory";
 import { combos, matches as matchesKey } from "./keymap";
 import { Shortcuts, tooltip } from "./Shortcuts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useDebouncedValue, useModels, usePaneFollow, useSemantic, useStoredSection, useStoredValue, useTier1 } from "./hooks";
+import { skipFolder, unskipFolder, useDebouncedValue, useModels, usePaneFollow, useSemantic, useStoredSection, useStoredValue, useTier1 } from "./hooks";
 import { qk } from "./qk";
 import { JobsBar } from "./JobsBar";
 import type { JobKey } from "./jobsLogic";
@@ -85,7 +85,7 @@ const COLS: { label: string; a: Sort; b: Sort; up: Sort; hint: string; dense?: b
   { label: "Size", a: "size", b: "size_asc", up: "size_asc", hint: "Sort by size" },
 ];
 
-type Undo = { kind: "rename"; newPath: string; oldName: string } | { kind: "recycle"; paths: string[] } | { kind: "unhide"; id: string } | { kind: "mru"; entries: MruEntry[] };
+type Undo = { kind: "rename"; newPath: string; oldName: string } | { kind: "recycle"; paths: string[] } | { kind: "unhide"; id: string } | { kind: "mru"; entries: MruEntry[] } | { kind: "skip"; path: string };
 
 interface Data {
   total: number; rows: (Hit | undefined)[]; elapsedMs: number | null; recent: boolean;
@@ -1221,6 +1221,10 @@ export default function App({ backend }: { backend: Backend }) {
       } else if (u.kind === "mru") {
         setMru(restoreMru(mru, u.entries));
         flash("Back in Most used");
+      } else if (u.kind === "skip") {
+        await unskipFolder(backend, qc, u.path);
+        setEpoch((e) => e + 1); // the lists re-run with the folder back in
+        flash("Indexing again — the crawler picks it up");
       } else {
         const n = await backend.restoreRecycled(u.paths);
         pushLocalDelta(qc, fsDelta({ added: u.paths }));
@@ -1248,6 +1252,16 @@ export default function App({ backend }: { backend: Backend }) {
     pushUndo({ kind: "mru", entries: [gone] }, "Removed from Most used");
   }, [mru, setMru, pushUndo]);
 
+  /** "Never index this folder" (the row menu's own last row): into the skipped list, indexed
+   *  files under it are forgotten at once, and Undo puts it back in. */
+  const onSkipFolder = useCallback((path: string) => {
+    skipFolder(backend, qc, path).then(({ path: clean, forgotten, already }) => {
+      if (already) { flash("Already skipped — manage it in Settings › Indexing"); return; }
+      pushUndo({ kind: "skip", path: clean }, forgotten > 0 ? `Skipped — ${forgotten} indexed file${forgotten === 1 ? "" : "s"} forgotten` : "Skipped — nothing indexed under it");
+      setEpoch((e) => e + 1); // the lists re-run with the new exclusion
+    }).catch(fail);
+  }, [backend, qc, flash, pushUndo, fail]);
+
   const openMenu = useCallback(async (i: number, x: number, y: number) => {
     const h = rowsRef.current[i];
     if (!h) return;
@@ -1255,10 +1269,11 @@ export default function App({ backend }: { backend: Backend }) {
       const r = await backend.showContextMenu(h.path, x, y);
       if (r === "rename") setRenaming(true);
       else if (r === "deleted") { removeRow(i); ownRemoved([h.path]); pushUndo({ kind: "recycle", paths: [h.path] }, "Moved to Recycle Bin"); }
+      else if (r === "never_index") onSkipFolder(h.path);
       else if (r === "invoked") { await backend.hide(); return; } // Open / Open with / Send to... moved on to another app
     } catch (e) { fail(e); }
     refocus();
-  }, [backend, removeRow, ownRemoved, pushUndo, fail, refocus]);
+  }, [backend, removeRow, ownRemoved, pushUndo, onSkipFolder, fail, refocus]);
 
   // Row drag out of the list: pointer capture on the row itself, like the image panner. The
   // move/up events keep arriving outside the window, and nothing leaks when the popup hides
@@ -1312,10 +1327,11 @@ export default function App({ backend }: { backend: Backend }) {
     try {
       const r = await backend.showContextMenu(path, x, y);
       if (r === "invoked") { await backend.hide(); return; }
+      if (r === "never_index") { onSkipFolder(path); return; }
       if (r === "deleted") { flash("Moved to Recycle Bin"); ownRemoved([path]); }
     } catch (e) { fail(e); }
     refocus();
-  }, [backend, flash, fail, refocus, ownRemoved]);
+  }, [backend, flash, fail, refocus, ownRemoved, onSkipFolder]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1629,6 +1645,14 @@ export default function App({ backend }: { backend: Backend }) {
   const setFolders = useCallback((include: string[]) => {
     backend.tier1SetScopes(include, t1?.exclude ?? []).then(refreshT1).catch(fail);
   }, [backend, t1, refreshT1, fail]);
+  /** Save a whole new skipped list (the Settings card adds and removes). `msg` flashes when the
+   *  save forgot something already indexed; a removal forgets nothing and stays quiet. */
+  const setExcluded = useCallback((exclude: string[], msg: string) => {
+    backend.tier1SetScopes(t1?.include ?? [], exclude).then((n) => {
+      refreshT1();
+      if (n > 0) flash(`${msg} ${n} indexed file${n === 1 ? "" : "s"} forgotten`);
+    }).catch(fail);
+  }, [backend, t1, refreshT1, flash, fail]);
   const removeFolder = useCallback((path: string) => {
     backend.tier1RemoveFolder(path).then(refreshT1).catch(fail);
   }, [backend, refreshT1, fail]);
@@ -2048,7 +2072,7 @@ export default function App({ backend }: { backend: Backend }) {
   const panels = showPanel && (setupOpen ? (
     <Setup t1={t1} models={models} indexed={status.length ? { files: totalFiles, letters: status.map((v) => v.letter) } : null} onFolders={setFolders} onRemoveFolder={removeFolder} onPause={pauseIndexing} onClose={closeSetup} primaryRef={setupPrimaryRef} estimate={backend.tier1Estimate} />
   ) : settingsOpen ? (
-    <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onPause={pauseIndexing}
+    <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onExcluded={setExcluded} onPause={pauseIndexing}
               onSetup={openSetup} onClose={closeSettings} onHide={() => void backend.hide()} onLibrary={openLibrary}
               section={settingsSection} onSection={setSettingsSection} onError={fail} />
   ) : (
@@ -2215,7 +2239,7 @@ export default function App({ backend }: { backend: Backend }) {
 
       {full && page === "settings" && (
         <div className="main-col">
-          <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onPause={pauseIndexing}
+          <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onExcluded={setExcluded} onPause={pauseIndexing}
                     onSetup={openSetup} onClose={closeSettings} onHide={() => void backend.hide()} onLibrary={() => goPage("timeline")}
                     section={settingsSection} onSection={setSettingsSection} onError={fail} embedded chrome={winControls} />
         </div>

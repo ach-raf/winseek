@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
-import { useSessionState, useStoredValue, type Models } from "./hooks";
+import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
 import { refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
 import { Bar, IndexRow, Models as ModelsPane, Names, ParseCacheRow, RebuildRow, StatusMeaning, useStatusPage } from "./Status";
@@ -97,6 +97,52 @@ function IgnoredNames({ backend, onError }: { backend: Backend; onError: (e: unk
           )}
         </ul>
       </div>
+    </Grp>
+  );
+}
+
+/** Folders the user told winseek to never index (the scopes' exclude list): their already-indexed
+ *  files are forgotten at once and the subtree never turns up in search. Any folder row in the
+ *  results offers the same via "Never index this folder". Reversible — removing hands the folder
+ *  back to the crawler. */
+function ExcludedFolders({ t1, onExcluded }: { t1: Tier1Status | null; onExcluded: (list: string[], msg: string) => void }) {
+  const [text, setText] = useState("");
+  const [bad, setBad] = useState<string | null>(null);
+  const exclude = t1?.exclude ?? [];
+  const add = () => {
+    const p = cleanPath(text);
+    if (!p) return;
+    if ((t1?.include ?? []).some((x) => x.toLowerCase() === p.toLowerCase())) { setBad("That is an indexed folder — uncheck it in Folders above instead."); return; }
+    if (exclude.some((x) => x.toLowerCase() === p.toLowerCase())) { setBad("Already skipped."); return; }
+    setBad(null);
+    setText("");
+    onExcluded([...exclude, p], "Skipped —");
+  };
+  const remove = (p: string) => onExcluded(exclude.filter((x) => x !== p), "Indexing again — the crawler picks it up");
+  return (
+    <Grp id="excluded" title={`Skipped folders${exclude.length > 0 ? ` · ${exclude.length}` : ""}`}
+         note={<>Files in these folders leave the index at once and never turn up in search. The same works anywhere: right-click a folder in the results and pick “Never index this folder”.</>}>
+      <div className="grow addrow">
+        <input className="gin" value={text} onChange={(e) => { setText(e.target.value); setBad(null); }} placeholder="Add a folder to skip, e.g. C:\Users\you\Documents\Sports Interactive" aria-label="Add a skipped folder"
+               spellCheck={false} autoComplete="off"
+               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); add(); } }} />
+        <button className="gbtn" onClick={add} disabled={!text.trim()}>Add</button>
+      </div>
+      {bad && <div className="grow"><span className="fr-error" role="alert">{bad}</span></div>}
+      {exclude.length > 0 ? (
+        <div className="glist">
+          {exclude.map((p) => (
+            <div className="grow prow" key={p}>
+              <span className="fpath" title={p}><span>{p}</span></span>
+              <button className="fl-rm" onClick={() => remove(p)} aria-label={`Index ${p} again`} title="Remove: the folder is indexed again (the crawler picks it up)">
+                <XIcon />
+              </button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="grow none">Nothing is skipped</div>
+      )}
     </Grp>
   );
 }
@@ -905,9 +951,11 @@ function LauncherSection({ backend, onError }: { backend: Backend; onError: (e: 
   );
 }
 
-export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onPause, onSetup, onClose, onHide: _onHide, onLibrary, section, onSection, onError, embedded, chrome, escHint = "back to search" }: {
+export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExcluded, onPause, onSetup, onClose, onHide: _onHide, onLibrary, section, onSection, onError, embedded, chrome, escHint = "back to search" }: {
   backend: Backend; t1: Tier1Status | null; models: Models;
-  onFolders: (include: string[]) => void; onRemoveFolder: (path: string) => void; onPause: (p: boolean) => void;
+  onFolders: (include: string[]) => void; onRemoveFolder: (path: string) => void;
+  /** Save a whole new skipped-folders list; `msg` is the toast when already-indexed files are forgotten. */
+  onExcluded: (list: string[], msg: string) => void; onPause: (p: boolean) => void;
   /** onClose: back to search. onHide: hide the whole popup. */
   onSetup: () => void; onClose: () => void; onHide: () => void; onLibrary: () => void;
   section: SettingsSection; onSection: (s: SettingsSection) => void; onError: (e: unknown) => void;
@@ -1081,6 +1129,7 @@ export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onPau
             <>
               <p className="gnote gnote-top">These folders also feed Search by meaning.</p>
               <div data-setting="folders"><Folders t1={t1} onChange={onFolders} onRemove={onRemoveFolder} estimate={backend.tier1Estimate} /></div>
+              <ExcludedFolders t1={t1} onExcluded={onExcluded} />
               <CodeToggle backend={backend} onError={onError} />
               <IgnoredNames backend={backend} onError={onError} />
             </>

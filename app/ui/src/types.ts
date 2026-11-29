@@ -410,7 +410,7 @@ export interface PreviewInfo {
 export type Filter = "all" | "meaning" | "files" | "images" | "docs" | "video" | "audio" | "folders" | "apps" | "settings";
 export type Sort = "rel" | "name" | "size" | "date" | "name_desc" | "size_asc" | "date_asc" | "type" | "type_desc";
 
-export type MenuResult = "rename" | "deleted" | "invoked" | "cancelled";
+export type MenuResult = "rename" | "deleted" | "invoked" | "cancelled" | "never_index";
 
 // ---- launcher (apps, Windows settings, system commands — mirrors launch::item serde shapes) ----
 export type LaunchKind = "app" | "setting" | "command";
@@ -612,7 +612,9 @@ export interface Backend {
   /** Windows accent palette (8 x "#rrggbb", index 1 = Light2, 4 = Dark1) or null. */
   accentPalette(): Promise<string[] | null>;
   tier1Status(): Promise<Tier1Status>;
-  tier1SetScopes(include: string[], exclude: string[]): Promise<void>;
+  /** Save the scope lists. A folder that just moved into `exclude` (skipped) has its already
+   *  indexed files forgotten at once; returns how many. */
+  tier1SetScopes(include: string[], exclude: string[]): Promise<number>;
   /** Remove a folder for good: out of the scopes, its indexed files forgotten. Returns how many files were removed. */
   tier1RemoveFolder(path: string): Promise<number>;
   /** User pause (wins over the automatic battery / full-screen pause). */

@@ -61,6 +61,7 @@ export const SETTING_INDEX: SettingEntry[] = [
   { id: "hotkey-library", section: "shortcuts", title: "Open the Library", keywords: "hotkey keyboard shortcut library photos second" },
   { id: "hotkey-clipboard", section: "shortcuts", title: "Search the clipboard", keywords: "hotkey keyboard shortcut clipboard copied paste" },
   { id: "folders", section: "indexing", title: "Folders to index", keywords: "folders add remove scope drives index" },
+  { id: "excluded", section: "indexing", title: "Skipped folders", keywords: "never index exclude skip folder hide search ignored folders" },
   { id: "code", section: "indexing", title: "Index source code", keywords: "code gitignore programming files prefix" },
   { id: "ignored", section: "indexing", title: "Skipped names", keywords: "ignored excluded names wildcards filters" },
   { id: "meaning-status", section: "meaning", title: "Indexing", keywords: "meaning engine state pause resume set up progress embedding" },

@@ -67,7 +67,7 @@ function tauriBackend(t: TauriGlobal): Backend {
     startService: () => inv("start_service"),
     accentPalette: () => inv("accent_palette"),
     tier1Status: () => inv<Tier1Status>("tier1_status"),
-    tier1SetScopes: (include, exclude) => inv("tier1_set_scopes", { include, exclude }),
+    tier1SetScopes: (include, exclude) => inv<number>("tier1_set_scopes", { include, exclude }),
     tier1RemoveFolder: (path) => inv<number>("tier1_remove_folder", { path }),
     tier1Estimate: (path) => inv<FolderEstimate>("tier1_estimate", { path }),
     updatesGet: () => inv<UpdateState>("updates_get"),
