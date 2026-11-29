@@ -79,6 +79,7 @@ fn empty() -> SearchResult {
 #[allow(clippy::too_many_arguments)] // a Tauri command's arguments are the UI's named fields
 pub async fn search(
     state: tauri::State<'_, AppState>,
+    tier1: tauri::State<'_, crate::tier1::Handle>,
     query: String,
     offset: usize,
     limit: usize,
@@ -90,7 +91,13 @@ pub async fn search(
     let src = state.source();
     let filter = filter.unwrap_or_else(|| "all".into());
     let sort = sort.unwrap_or_else(|| "rel".into());
-    let exclude = exclude.unwrap_or_default();
+    let mut exclude = exclude.unwrap_or_default();
+    // Skipped folders ride along on every name search, whatever the UI asked to leave out for
+    // this one query (searchd treats each entry as the path and everything under it). Without
+    // tier 1 there is no skip list — the name search still works.
+    if let Ok(t) = tier1.get() {
+        exclude.extend(t.snapshot().scopes.exclude);
+    }
     // Windows of one stream with another exclude list address another sequence: a newer list
     // supersedes the queued windows of the old one, like a newer query does.
     let key = format!(
@@ -127,14 +134,30 @@ fn exclude_fingerprint(exclude: &[String]) -> u64 {
 }
 
 /// Totals of the query per type chip, in the order of `kinds` — one searchd call for all of them.
+/// With skipped folders in play the chips shrink with the list: each kind then goes through a
+/// count-only search (total only, exclusion applied, nothing cached), so chips and list agree.
 #[tauri::command]
 pub async fn kind_counts(
     state: tauri::State<'_, AppState>,
+    tier1: tauri::State<'_, crate::tier1::Handle>,
     query: String,
     kinds: Vec<String>,
 ) -> Result<Vec<u64>, String> {
     let src = state.source();
-    blocking(move || src.kind_counts(&query, &kinds)).await
+    let skip = tier1
+        .get()
+        .map(|t| t.snapshot().scopes.exclude)
+        .unwrap_or_default();
+    blocking(move || {
+        if skip.is_empty() {
+            return src.kind_counts(&query, &kinds);
+        }
+        kinds
+            .iter()
+            .map(|k| src.search_excluding(&query, k, 0, 0, "rel", &skip).total)
+            .collect()
+    })
+    .await
 }
 
 #[tauri::command]

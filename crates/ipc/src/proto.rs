@@ -36,8 +36,9 @@ pub enum Request {
         sort: Sort,
         /// Full paths left out of the stream before `offset`/`limit` and `total` apply, so
         /// offsets stay exact over what remains (the picture grid shows its meaning matches
-        /// first and pages the name matches without them). Compared case-insensitively, `/` or
-        /// `\`. An older daemon ignores the field.
+        /// first and pages the name matches without them). Each entry hides the path itself
+        /// and everything under it (the skipped-folders list passes folder paths here).
+        /// Compared case-insensitively, `/` or `\`. An older daemon ignores the field.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         exclude: Vec<String>,
     },
