@@ -637,7 +637,11 @@ impl Tier1 {
         feed::real_apply(self, ops)
     }
 
-    pub fn set_scopes(&self, include: Vec<String>, exclude: Vec<String>) -> Result<(), String> {
+    /// Save the scope lists and forget, right away, whatever was indexed under a folder that
+    /// just moved into `exclude` (the next purge pass would get it too, but the user expects
+    /// the files gone from search the moment they exclude the folder). Returns the number of
+    /// files forgotten.
+    pub fn set_scopes(&self, include: Vec<String>, exclude: Vec<String>) -> Result<usize, String> {
         // Unchecking parks the folder: its entry moves to the persisted `disabled` list, so
         // it stays visible (unchecked) across restarts and its rows stay in the store for an
         // instant re-check. Removal is a different command (`remove_folder`) and clears the
@@ -654,12 +658,36 @@ impl Tier1 {
             })
             .cloned()
             .collect();
-        self.persist_scopes(scopes::normalize(Scopes {
+        let next = scopes::normalize(Scopes {
             include,
             exclude,
             disabled: [prev.disabled, parked].concat(),
             ..Default::default()
-        }))
+        });
+        let norm = |p: &String| scopes::normalize_root(p).to_ascii_lowercase();
+        let fresh: Vec<String> = next
+            .exclude
+            .iter()
+            .filter(|p| !prev.exclude.iter().any(|q| norm(q) == norm(p)))
+            .cloned()
+            .collect();
+        self.persist_scopes(next)?;
+        let mut forgotten = 0;
+        for p in &fresh {
+            let files = {
+                let mut store = lock(&self.store);
+                let files = store
+                    .remove_under(p)
+                    .map_err(|e| format!("purging freshly excluded {p}: {e}"))?;
+                let content = store.gc().map_err(|e| e.to_string())?;
+                eprintln!(
+                    "winseek: tier 1: excluded {p}: {files} file(s), {content} content row(s) forgotten"
+                );
+                files
+            };
+            forgotten += files;
+        }
+        Ok(forgotten)
     }
 
     /// Forget a folder: drop it from the include roots and delete its file rows together with the
@@ -2165,12 +2193,13 @@ pub async fn tier1_status(h: tauri::State<'_, Handle>) -> Result<StatusDto, Stri
     }
 }
 
+/// Returns how many files were forgotten for folders that just moved into `exclude`.
 #[tauri::command]
 pub async fn tier1_set_scopes(
     h: tauri::State<'_, Handle>,
     include: Vec<String>,
     exclude: Vec<String>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let t = h.get()?;
     crate::commands::blocking(move || t.set_scopes(include, exclude)).await?
 }
@@ -3505,6 +3534,47 @@ mod tests {
             t.remove_folder("").unwrap_err(),
             "remove_folder: empty path"
         );
+    }
+
+    /// Excluding a subfolder forgets its already-indexed rows at once (not on the next purge
+    /// pass), the prefix persists in the saved scopes, and re-saving the same exclude forgets
+    /// nothing new. Re-including is the crawler's job, so no rows reappear by themselves.
+    #[test]
+    fn excluding_a_folder_forgets_its_files_at_once() {
+        let t = tier(Box::new(Q), &[r"C:\Pics"]);
+        add_done(&t, 1, r"C:\Pics\cat.jpg", 1);
+        add_done(&t, 2, r"C:\Pics\Sports Interactive\shot.png", 2);
+        let forgotten = t
+            .set_scopes(
+                vec![r"C:\Pics".into()],
+                vec![r"C:\Pics\Sports Interactive".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            forgotten, 1,
+            "the freshly excluded folder's file is forgotten at once"
+        );
+        {
+            let s = lock(&t.store);
+            assert_eq!(s.stats().unwrap().files, 1, "only the kept file is left");
+            assert_eq!(
+                s.get_scopes().unwrap().exclude,
+                vec![r"C:\Pics\Sports Interactive".to_string()]
+            );
+        }
+        // Idempotent: the same exclude again forgets nothing new.
+        assert_eq!(
+            t.set_scopes(
+                vec![r"C:\Pics".into()],
+                vec![r"C:\Pics\Sports Interactive\".into()],
+            )
+            .unwrap(),
+            0
+        );
+        // Dropping the exclusion hands the folder back to the crawler; nothing reappears by itself.
+        assert_eq!(t.set_scopes(vec![r"C:\Pics".into()], vec![]).unwrap(), 0);
+        add_done(&t, 2, r"C:\Pics\Sports Interactive\shot.png", 2);
+        assert_eq!(lock(&t.store).stats().unwrap().files, 2);
     }
 
     /// Removing the LAST folder must survive a restart: the saved list is configured, so the
