@@ -11,6 +11,9 @@
 //! successor logits (PaddleX's V4 decoding), rectangle NMS, the official drop of a page-sized
 //! image box, sort by reading order, +0.5 px shift in the 800 x 800 frame, integer coordinates.
 
+// The vendored decode is kept line for line; these lints flag its original style, not a defect.
+#![allow(clippy::unnecessary_map_or, clippy::chunks_exact_to_as_chunks)]
+
 pub mod post;
 pub mod resize;
 
@@ -297,8 +300,8 @@ mod tests {
         ];
         let mut r = raw(&rows);
         let q = 300;
-        r.roor[0 * q + 1] = 3.0; // 0 -> 1
-        r.roor[1 * q + 0] = 4.0; // 1 -> 0 wins
+        r.roor[1] = 3.0; // query 0 -> query 1
+        r.roor[q] = 4.0; // query 1 -> query 0 wins
         let d = post::postprocess(&r, 2000, 2000, 0.5);
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].read_index, 1);

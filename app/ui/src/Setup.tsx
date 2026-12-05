@@ -146,7 +146,7 @@ function Indexing({ t1, onPause }: { t1: Tier1Status | null; onPause: (p: boolea
   );
 }
 
-const PARSER_DESC = "Reads scanned pages, receipts and screenshots into text and tables you can search and copy";
+const PARSER_DESC = "Reads scanned pages, receipts and screenshots into text and tables, in 100+ languages, that you can search and copy";
 
 export function Setup({ t1, models, indexed, onFolders, onRemoveFolder, onPause, onClose, primaryRef, estimate }: {
   t1: Tier1Status | null; models: Models; estimate?: (path: string) => Promise<FolderEstimate>;

@@ -1,10 +1,9 @@
 //! The document parser behind Tier 1: a trait, plus the real implementation that runs one
 //! `llama-server` (`Role::Parser`) on demand.
 //!
-//! Two engines live here while the PaddleOCR-VL-1.8 replacement is gated: the old
-//! Infinity-Parser2 one-shot `doc2json` request, and the two-stage pipeline (PP-DocLayoutV4
-//! layout on ONNX Runtime, then one recogniser call per region). The manifest decides: an entry
-//! with a `layout` file runs the two-stage path, otherwise the old request runs.
+//! Two stages: PP-DocLayoutV4 (ONNX Runtime, DirectML with a CPU fallback) finds the regions and
+//! the reading order; PaddleOCR-VL-1.8 recognises each region crop through the server, and the
+//! results are assembled into the stored [`Parsed`] contract.
 //!
 //! The server is spawned on the first page, shares the GPU with the embedding index server through
 //! [`GpuPhase`] (outside the Fast profile the two are never loaded together), is unloaded after 2
@@ -30,7 +29,7 @@ use winseek_llama::{
 use super::embedder::{models_dir, Embedder, PresentCache, RuntimeInfo};
 use super::gpu_phase::{Gpu, GpuPhase};
 
-pub const MODEL_ID: &str = "infinity-parser2-flash";
+pub const MODEL_ID: &str = "paddleocr-vl-1.8";
 pub const IDLE_UNLOAD: Duration = Duration::from_secs(120);
 /// A cold start loads about 1.3 GB of weights: give the server this long to become healthy.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(180);
@@ -63,15 +62,6 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
-
-/// Model-output problems (`Error::Parse`) get their own variant so the parse pass can retry
-/// them in place; transport/spawn failures stay `Other`.
-fn classify(e: winseek_llama::Error) -> ParseError {
-    match e {
-        winseek_llama::Error::Parse(m) => ParseError::Output(m),
-        other => ParseError::Other(other.to_string()),
-    }
-}
 
 pub trait Parser {
     /// The model files and a llama build are on disk (cheap check, no spawning).
@@ -144,8 +134,8 @@ struct Running {
     // Field order: the client is dropped before the server process is killed.
     client: ParseClient,
     server: LlamaServer,
-    /// The two-stage engine's layout session; `None` on the old one-shot engine.
-    layout: Option<LayoutSession>,
+    /// The layout stage: PP-DocLayoutV4 on ONNX Runtime.
+    layout: LayoutSession,
 }
 
 pub struct LlamaParser {
@@ -186,23 +176,16 @@ impl LlamaParser {
 
     fn files_present(&self) -> bool {
         let dir = models_dir(&self.root);
-        match model_paths(&self.manifest, &dir) {
-            Some((m, p)) => {
-                if !(m.is_file() && p.is_file()) {
-                    return false;
-                }
-                // A manifest entry with a layout file is the two-stage engine: it also needs the
-                // ONNX layout model and the ONNX Runtime DLLs.
-                match layout_path(&self.manifest, &dir) {
-                    Some(layout) => {
-                        layout.is_file()
-                            && resolve_onnxruntime(&self.root, &self.manifest).is_some()
-                    }
-                    None => true,
-                }
-            }
-            None => false,
-        }
+        let Some((m, p)) = model_paths(&self.manifest, &dir) else {
+            return false;
+        };
+        let Some(layout) = layout_path(&self.manifest, &dir) else {
+            return false;
+        };
+        m.is_file()
+            && p.is_file()
+            && layout.is_file()
+            && resolve_onnxruntime(&self.root, &self.manifest).is_some()
     }
 
     fn any_exe(&self) -> bool {
@@ -239,22 +222,18 @@ impl LlamaParser {
             winseek_llama::server::parser_slots(self.profile),
             self.profile.as_str()
         );
-        let layout = match layout_path(&self.manifest, &models_dir(&self.root)) {
-            Some(onnx) => {
-                let ort = resolve_onnxruntime(&self.root, &self.manifest)
-                    .ok_or_else(|| ParseError::Other("ONNX Runtime is not installed".into()))?;
-                // Low keeps every model off the GPU; the layout stage follows the profile.
-                let session = LayoutSession::new(&onnx, &ort, self.profile != Profile::Low)
-                    .map_err(|e| ParseError::Other(format!("layout model: {e}")))?;
-                eprintln!(
-                    "winseek: parser: layout stage on {} ({})",
-                    session.device().as_str(),
-                    onnx.file_name().unwrap_or_default().to_string_lossy()
-                );
-                Some(session)
-            }
-            None => None,
-        };
+        let onnx = layout_path(&self.manifest, &models_dir(&self.root))
+            .ok_or(ParseError::ModelsMissing)?;
+        let ort = resolve_onnxruntime(&self.root, &self.manifest)
+            .ok_or_else(|| ParseError::Other("ONNX Runtime is not installed".into()))?;
+        // Low keeps every model off the GPU; the layout stage follows the profile.
+        let layout = LayoutSession::new(&onnx, &ort, self.profile != Profile::Low)
+            .map_err(|e| ParseError::Other(format!("layout model: {e}")))?;
+        eprintln!(
+            "winseek: parser: layout stage on {} ({})",
+            layout.device().as_str(),
+            onnx.file_name().unwrap_or_default().to_string_lossy()
+        );
         Ok(Running {
             client: ParseClient::new(&server.base_url(), server.api_key()),
             server,
@@ -300,15 +279,12 @@ impl Parser for LlamaParser {
         self.reaper.touch();
         let r = {
             let run = self.running.as_mut().expect("started");
-            match run.layout.as_mut() {
-                Some(layout) => parse_region_page(
-                    layout,
-                    &run.client,
-                    jpeg,
-                    winseek_llama::server::parser_slots(self.profile) as usize,
-                ),
-                None => run.client.parse_image_jpeg(jpeg).map_err(classify),
-            }
+            parse_region_page(
+                &mut run.layout,
+                &run.client,
+                jpeg,
+                winseek_llama::server::parser_slots(self.profile) as usize,
+            )
         };
         self.reaper.touch(); // a 2.5 s page must not count as idle time
         r
@@ -325,20 +301,9 @@ impl Parser for LlamaParser {
                 .collect();
         }
         self.reaper.touch();
-        let two_stage = self.running.as_ref().is_some_and(|r| r.layout.is_some());
-        if two_stage {
-            // One page at a time: the region calls already fill the server's slots, and pages
-            // would only queue behind each other.
-            return jpegs.iter().map(|j| self.parse(j)).collect();
-        }
-        let out = self
-            .running
-            .as_ref()
-            .expect("started")
-            .client
-            .parse_image_jpegs(jpegs);
-        self.reaper.touch();
-        out.into_iter().map(|r| r.map_err(classify)).collect()
+        // One page at a time: the region calls already fill the server's slots, and pages would
+        // only queue behind each other.
+        jpegs.iter().map(|j| self.parse(j)).collect()
     }
 
     fn tick_idle(&mut self) {
@@ -511,10 +476,11 @@ mod tests {
     #[test]
     fn model_paths_use_manifest_file_names() {
         let (m, p) = model_paths(&Manifest::embedded(), Path::new(r"C:\m")).unwrap();
-        assert_eq!(m, Path::new(r"C:\m\Infinity-Parser2-Flash.Q4_K_M.gguf"));
+        assert_eq!(m, Path::new(r"C:\m\PaddleOCR-VL-1.8-GGUF.gguf"));
+        assert_eq!(p, Path::new(r"C:\m\PaddleOCR-VL-1.8-GGUF-mmproj.gguf"));
         assert_eq!(
-            p,
-            Path::new(r"C:\m\Infinity-Parser2-Flash.mmproj-q8_0.gguf")
+            layout_path(&Manifest::embedded(), Path::new(r"C:\m")),
+            Some(Path::new(r"C:\m\PP-DocLayoutV4.onnx").to_path_buf())
         );
     }
 
@@ -642,132 +608,5 @@ mod tests {
             ParseError::GpuBusy
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    /// Live two-stage parse of one page. Needs the PaddleOCR-VL GGUF + projector, the
-    /// PP-DocLayoutV4 ONNX and the ONNX Runtime DLL, plus a page image:
-    /// `WINSEEK_LLAMA_EXE`, `WINSEEK_P18_MODEL`, `WINSEEK_P18_MMPROJ`,
-    /// `WINSEEK_LAYOUT_MODEL`, `WINSEEK_ORT_DLL`, `WINSEEK_PAGE`.
-    #[test]
-    #[ignore = "needs the PaddleOCR-VL / PP-DocLayoutV4 / ONNX Runtime files and WINSEEK_PAGE"]
-    fn parse_region_page_live() {
-        let env =
-            |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("{k} not set")));
-        let raw = std::fs::read(env("WINSEEK_PAGE")).unwrap();
-        let jpeg = winseek_llama::prep::prepare_jpeg_long(&raw, 1024).unwrap();
-        let cfg = SpawnConfig {
-            role: Role::Parser,
-            health_timeout: Duration::from_secs(180),
-            ..Default::default()
-        };
-        let srv = LlamaServer::spawn_with(
-            &env("WINSEEK_LLAMA_EXE"),
-            &env("WINSEEK_P18_MODEL"),
-            Some(&env("WINSEEK_P18_MMPROJ")),
-            &[],
-            &cfg,
-        )
-        .unwrap();
-        let client = ParseClient::new(&srv.base_url(), srv.api_key());
-        let mut layout =
-            LayoutSession::new(&env("WINSEEK_LAYOUT_MODEL"), &env("WINSEEK_ORT_DLL"), true)
-                .unwrap();
-        let t = std::time::Instant::now();
-        let parsed = parse_region_page(&mut layout, &client, &jpeg, 2).unwrap();
-        eprintln!(
-            "parsed {} element(s) in {:.2} s",
-            parsed.elements.len(),
-            t.elapsed().as_secs_f64()
-        );
-        eprintln!("{}", parsed.markdown());
-        assert!(!parsed.elements.is_empty());
-    }
-
-    /// A/B gate: the old one-shot engine vs the two-stage pipeline over every page image in
-    /// `WINSEEK_AB_DIR`, writing both markdowns to `WINSEEK_AB_OUT` and a CSV to stdout.
-    /// Env: `WINSEEK_LLAMA_EXE`, `WINSEEK_OLD_MODEL`, `WINSEEK_OLD_MMPROJ`, `WINSEEK_P18_MODEL`,
-    /// `WINSEEK_P18_MMPROJ`, `WINSEEK_LAYOUT_MODEL`, `WINSEEK_ORT_DLL`, `WINSEEK_AB_DIR`,
-    /// `WINSEEK_AB_OUT`.
-    #[test]
-    #[ignore = "A/B gate; needs both parser model sets, the layout model, ORT and WINSEEK_AB_DIR"]
-    fn ab_live() {
-        let env =
-            |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("{k} not set")));
-        let exe = env("WINSEEK_LLAMA_EXE");
-        let dir = env("WINSEEK_AB_DIR");
-        let out = env("WINSEEK_AB_OUT");
-        std::fs::create_dir_all(&out).unwrap();
-        let cfg = SpawnConfig {
-            role: Role::Parser,
-            health_timeout: Duration::from_secs(180),
-            ..Default::default()
-        };
-        let old_srv = LlamaServer::spawn_with(
-            &exe,
-            &env("WINSEEK_OLD_MODEL"),
-            Some(&env("WINSEEK_OLD_MMPROJ")),
-            &[],
-            &cfg,
-        )
-        .unwrap();
-        let new_srv = LlamaServer::spawn_with(
-            &exe,
-            &env("WINSEEK_P18_MODEL"),
-            Some(&env("WINSEEK_P18_MMPROJ")),
-            &[],
-            &cfg,
-        )
-        .unwrap();
-        let old_client = ParseClient::new(&old_srv.base_url(), old_srv.api_key());
-        let new_client = ParseClient::new(&new_srv.base_url(), new_srv.api_key());
-        let mut layout =
-            LayoutSession::new(&env("WINSEEK_LAYOUT_MODEL"), &env("WINSEEK_ORT_DLL"), true)
-                .unwrap();
-        let mut pages: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                matches!(
-                    p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase),
-                    Some(e) if e == "png" || e == "jpg" || e == "jpeg"
-                )
-            })
-            .filter(|p| !p.to_string_lossy().contains("-1024"))
-            .collect();
-        pages.sort();
-        println!("page,old_s,new_s,old_el,new_el,old_chars,new_chars,old_tables,new_tables");
-        for p in &pages {
-            let stem = p.file_stem().unwrap().to_string_lossy();
-            let raw = std::fs::read(p).unwrap();
-            let jpeg = winseek_llama::prep::prepare_jpeg_long(&raw, 1024).unwrap();
-            let t = std::time::Instant::now();
-            let old = old_client.parse_image_jpeg(&jpeg);
-            let old_s = t.elapsed().as_secs_f64();
-            let t = std::time::Instant::now();
-            let new = parse_region_page(&mut layout, &new_client, &jpeg, 2);
-            let new_s = t.elapsed().as_secs_f64();
-            let stat = |p: Option<&Parsed>| match p {
-                Some(p) => (
-                    p.elements.len(),
-                    p.plain_text().chars().count(),
-                    p.tables().len(),
-                    p.markdown(),
-                ),
-                None => (0, 0, 0, String::new()),
-            };
-            let (oe, oc, ot, om) = stat(old.as_ref().ok());
-            let (ne, nc, nt, nm) = stat(new.as_ref().ok());
-            if let Err(e) = &old {
-                eprintln!("A/B old {stem}: {e}");
-            }
-            if let Err(e) = &new {
-                eprintln!("A/B new {stem}: {e}");
-            }
-            std::fs::write(out.join(format!("old-{stem}.md")), om).unwrap();
-            std::fs::write(out.join(format!("new-{stem}.md")), nm).unwrap();
-            println!("{stem},{old_s:.2},{new_s:.2},{oe},{ne},{oc},{nc},{ot},{nt}");
-        }
-        assert_eq!(pages.len(), 20, "expected the 20-page A/B set");
     }
 }

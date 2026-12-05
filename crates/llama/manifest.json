@@ -45,6 +45,23 @@
         "size": 92234348,
         "member": "ffmpeg-7.1.1-essentials_build/bin/ffmpeg.exe"
     },
+    "onnxruntime": {
+        "build": "1.22.0",
+        "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.22.0/microsoft.ml.onnxruntime.directml.1.22.0.nupkg",
+        "sha256": "29f9872d786236b79aa83f94482f3a17c14297e4833768d6d0ed4883ee732e60",
+        "size": 17898472,
+        "members": [
+            "runtimes/win-x64/native/onnxruntime.dll",
+            "runtimes/win-x64/native/onnxruntime_providers_shared.dll"
+        ],
+        "directml": {
+            "build": "1.15.4",
+            "url": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+            "sha256": "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9",
+            "size": 202292617,
+            "member": "bin/x64-win/DirectML.dll"
+        }
+    },
     "models": [
         {
             "id": "embeddinggemma-2",
@@ -65,38 +82,27 @@
             ]
         },
         {
-            "id": "infinity-parser2-flash",
+            "id": "paddleocr-vl-1.8",
             "profile": "default",
             "files": [
                 {
                     "role": "model",
-                    "url": "https://huggingface.co/prithivMLmods/Infinity-Parser2-Flash-GGUF/resolve/4611cfe753931a1f2f730a68254fe42a842558f3/Infinity-Parser2-Flash.Q4_K_M.gguf",
-                    "sha256": "ea4c1efd429a9f00bd8b8a40c6775ddee35c6cb051788e3b8f047ef5dad67cfd",
-                    "size": 1274396736
+                    "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/main/PaddleOCR-VL-1.8-GGUF.gguf",
+                    "sha256": "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac",
+                    "size": 935768736
                 },
                 {
                     "role": "mmproj",
-                    "url": "https://huggingface.co/prithivMLmods/Infinity-Parser2-Flash-GGUF/resolve/4611cfe753931a1f2f730a68254fe42a842558f3/Infinity-Parser2-Flash.mmproj-q8_0.gguf",
-                    "sha256": "5466d94d6eb47a9a1608e109a9a6e2943272421358e3e1a30f9a1e2703ee4c1d",
-                    "size": 364664576
-                }
-            ]
-        },
-        {
-            "id": "infinity-parser2-flash",
-            "profile": "quality",
-            "files": [
-                {
-                    "role": "model",
-                    "url": "https://huggingface.co/prithivMLmods/Infinity-Parser2-Flash-GGUF/resolve/4611cfe753931a1f2f730a68254fe42a842558f3/Infinity-Parser2-Flash.Q8_0.gguf",
-                    "sha256": "a1a698110bbfbc1eea2b01e312f45c8969cb3d1114d1ace3502aebdcba4a265a",
-                    "size": 2012012608
+                    "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/main/PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+                    "sha256": "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567",
+                    "size": 881770560
                 },
                 {
-                    "role": "mmproj",
-                    "url": "https://huggingface.co/prithivMLmods/Infinity-Parser2-Flash-GGUF/resolve/4611cfe753931a1f2f730a68254fe42a842558f3/Infinity-Parser2-Flash.mmproj-q8_0.gguf",
-                    "sha256": "5466d94d6eb47a9a1608e109a9a6e2943272421358e3e1a30f9a1e2703ee4c1d",
-                    "size": 364664576
+                    "role": "layout",
+                    "url": "https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/main/inference.onnx",
+                    "sha256": "88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a",
+                    "size": 136864450,
+                    "name": "PP-DocLayoutV4.onnx"
                 }
             ]
         },

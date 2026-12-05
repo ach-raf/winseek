@@ -4,8 +4,8 @@
 //! - the *route pass* walks image vectors newer than the stored cursor and queues the document-like
 //!   ones (zero-shot against prototype queries), applying the OCR-quality gate;
 //! - the *parse pass* takes up to [`PARSE_BATCH`] queued items, renders them at 1024 px and runs
-//!   the parser — the first page through the GPU phase gate, the rest concurrently across the
-//!   server's slots — and replaces the item's OCR text with the parsed text (FTS rows + vectors).
+//!   the two-stage parser (layout, then one recognition call per region across the server's slots)
+//!   and replaces the item's OCR text with the parsed text (FTS rows + vectors).
 //!
 //! Files are indexed exactly as before; this only upgrades text afterwards.
 
@@ -18,8 +18,8 @@ use pdfium_render::prelude::Pdfium;
 use winseek_llama::prep::prepare_jpeg_long;
 use winseek_llama::Parsed;
 use winseek_store::{
-    ParseChunk, ParseJob, ParseResult, Store, MAX_PARSE_ATTEMPTS, SETTING_PARSE_GATE_REEVAL,
-    SETTING_PARSE_ROUTE_CURSOR,
+    ParseChunk, ParseJob, ParseResult, Store, MAX_PARSE_ATTEMPTS, SETTING_PARSE_ENGINE,
+    SETTING_PARSE_GATE_REEVAL, SETTING_PARSE_ROUTE_CURSOR,
 };
 
 use super::chunk;
@@ -160,12 +160,35 @@ impl ParsePass {
         if paused.load(Ordering::Relaxed) || !lock(parser).present() {
             return Ok(0);
         }
+        self.ensure_parse_engine(store)?;
         self.reeval_stale(store)?;
         let routed = self.route_pass(store, embedder, paused)?;
         if routed > 0 {
             return Ok(routed);
         }
         self.parse_jobs(store, embedder, parser, paused)
+    }
+
+    // ------------------------------------------------------------ engine migration
+
+    /// A parser swap leaves pages parsed by the previous engine in `done`: re-queue them once so
+    /// their text is replaced under the running engine. Guarded by a store setting, so it happens
+    /// on the first pass after an upgrade and never again; an aborted run repeats harmlessly.
+    fn ensure_parse_engine(&mut self, store: &Mutex<Store>) -> Result<(), String> {
+        let current = lock(store).get_setting(SETTING_PARSE_ENGINE).map_err(db)?;
+        let engine = super::parser::MODEL_ID;
+        if current.as_deref() == Some(engine) {
+            return Ok(());
+        }
+        let requeued = lock(store).requeue_parsed_pages().map_err(db)?;
+        lock(store)
+            .set_setting(SETTING_PARSE_ENGINE, Some(engine))
+            .map_err(db)?;
+        eprintln!(
+            "winseek: tier 1: parser engine is now {engine} (was {}); {requeued} parsed page(s) re-queued",
+            current.as_deref().unwrap_or("none")
+        );
+        Ok(())
     }
 
     // ------------------------------------------------------------ stale queue entries
@@ -615,7 +638,7 @@ mod tests {
                     text: "<table><tr><td>Total due</td><td>1,869.00</td></tr></table>".into(),
                 },
             ],
-            prompt_version: "doc2json-v1".into(),
+            prompt_version: "paddle-region-v1".into(),
         }
     }
 
@@ -940,6 +963,46 @@ mod tests {
     }
 
     #[test]
+    fn engine_switch_requeues_pages_parsed_by_the_old_engine_once() {
+        let e = env(true, false);
+        let hash = e.add_image("doc.png", 7, unit(1), Some("some readable text"));
+        {
+            let mut s = e.store.lock().unwrap();
+            s.queue_parse(&hash, 0, "doc_image").unwrap();
+            s.finish_parse(
+                &hash,
+                0,
+                &ParseResult {
+                    chunks: vec![],
+                    locator: "{}".into(),
+                },
+            )
+            .unwrap();
+        }
+        let mut p = pass_with(None);
+        p.ensure_parse_engine(&e.store).unwrap();
+        assert_eq!(e.counts().queued, 1, "the parsed page is back in the queue");
+        assert_eq!(
+            e.store
+                .lock()
+                .unwrap()
+                .get_setting(SETTING_PARSE_ENGINE)
+                .unwrap()
+                .as_deref(),
+            Some(super::super::parser::MODEL_ID)
+        );
+        // once: the next pass does not requeue it again
+        e.store
+            .lock()
+            .unwrap()
+            .skip_parse(&hash, 0, "empty")
+            .unwrap();
+        p.ensure_parse_engine(&e.store).unwrap();
+        assert_eq!(e.counts().queued, 0);
+        assert_eq!(e.counts().skipped, 1);
+    }
+
+    #[test]
     fn quality_gate_on_existing_ocr_text() {
         let arabic_page = ARABIC_SENTENCE.repeat(2); // long, clean, any script: the parser is not needed
         let junk = "·-\\|/ *_—".repeat(40); // long but garbage: worth the parser
@@ -1064,7 +1127,7 @@ mod tests {
         let img = s.search_vectors(&unit(0), 3, Some(VecKind::Image)).unwrap();
         let loc: serde_json::Value =
             serde_json::from_str(img[0].locator.as_deref().unwrap()).unwrap();
-        assert_eq!(loc["parser"]["v"], "doc2json-v1");
+        assert_eq!(loc["parser"]["v"], "paddle-region-v1");
         assert_eq!(loc["parser"]["boxes"].as_array().unwrap().len(), 2);
         assert!(loc.get("page").is_none(), "standalone image: no page");
         assert_eq!(s.stats().unwrap().done, 1);
@@ -1390,7 +1453,7 @@ mod tests {
             serde_json::from_str(hit[0].locator.as_deref().unwrap()).unwrap();
         assert_eq!(
             (loc["page"].as_u64(), loc["parser"]["v"].as_str()),
-            (Some(2), Some("doc2json-v1"))
+            (Some(2), Some("paddle-region-v1"))
         );
         assert_eq!(s.parse_counts().unwrap().done, 1);
     }

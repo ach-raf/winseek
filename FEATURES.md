@@ -100,7 +100,7 @@ Optional. Describe what a file is about, and winseek finds it even when the word
 
 - Covers the folders you choose (default: Pictures, Documents, Desktop, Downloads). Name search always covers every volume.
 - **Images**: searches by what is in the picture and by any text in it.
-- **Documents and PDFs**: text is extracted and embedded; scanned or image-only pages are read with Windows OCR, and sparse or garbled pages go to an optional **document parser** vision model (tables kept as HTML/Markdown). Unreadable pages are skipped, never guessed.
+- **Documents and PDFs**: text is extracted and embedded; scanned or image-only pages are read with Windows OCR, and sparse or garbled pages go to an optional **document parser** (PaddleOCR-VL-1.8 two-stage OCR, 100+ languages; tables kept as HTML/Markdown). Unreadable pages are skipped, never guessed.
 - **Audio and video**: the soundtrack is embedded in ~30 s overlapping windows, and videos also get one frame per shot (scene change, at least one per minute), embedded like images. No transcript step: audio is matched by meaning directly. Hits open at the matching timestamp. Needs the ffmpeg component (installed on demand); without it audio/video files stay queued.
 - **Relevance gate**: results below a score learned from your own index are dropped, so searches return few good answers instead of a long tail.
 - **Result refiner (reranker)**: optional second pass that reorders the top hits.

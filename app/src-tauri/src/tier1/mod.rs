@@ -90,12 +90,12 @@ const RERANK_DOC_CHARS: usize = 1000;
 /// While the stored `parse_cache_ver` setting differs, the cached pages are dropped once so
 /// "Extract text" re-runs under the current parser (the code chunker's gate, applied to the
 /// on-demand cache). Asserted against its parts in the tests below.
-pub const PARSE_CACHE_FINGERPRINT: &str = "parsecache1|infinity-parser2-flash|doc2json-v1";
+pub const PARSE_CACHE_FINGERPRINT: &str = "parsecache1|paddleocr-vl-1.8|paddle-region-v1";
 
 pub struct Tier1 {
     pub store: Mutex<Store>,
     embedder: Mutex<Box<dyn Embedder + Send>>,
-    /// The document parser (Infinity-Parser2). Never locked together with the embedder.
+    /// The document parser (PaddleOCR-VL-1.8). Never locked together with the embedder.
     parser: Mutex<Box<dyn Parser + Send>>,
     /// The optional reranker (Qwen3-Reranker). Locked on its own, never together with another model.
     reranker: Mutex<Box<dyn Reranker + Send>>,
@@ -3810,12 +3810,21 @@ mod tests {
         }
         fn parse(&mut self, _: &[u8]) -> Result<winseek_llama::Parsed, parser::ParseError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            winseek_llama::parse::parse_output(
-                r##"[{"bbox":[100,50,900,120],"category":"title","text":"# Quarterly Invoice 4471"},
-                    {"bbox":[100,200,900,400],"category":"table","text":"<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Card</td><td>1</td></tr></table>"}]"##,
-            )
-            .map(|elements| winseek_llama::Parsed { elements, prompt_version: "doc2json-v1".into() })
-            .map_err(|e| parser::ParseError::Other(e.to_string()))
+            Ok(winseek_llama::Parsed {
+                elements: vec![
+                    winseek_llama::Element {
+                        bbox: Some([100.0, 50.0, 900.0, 120.0]),
+                        category: "title".into(),
+                        text: "# Quarterly Invoice 4471".into(),
+                    },
+                    winseek_llama::Element {
+                        bbox: Some([100.0, 200.0, 900.0, 400.0]),
+                        category: "table".into(),
+                        text: "<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Card</td><td>1</td></tr></table>".into(),
+                    },
+                ],
+                prompt_version: "paddle-region-v1".into(),
+            })
         }
         fn unload(&mut self) {
             self.unloads.fetch_add(1, Ordering::SeqCst);
@@ -3944,7 +3953,7 @@ mod tests {
                     "image",
                 )
                 .unwrap();
-            let loc = r#"{"parser":{"v":"doc2json-v1","boxes":[{"b":[100,200,600,300],"c":"text","t":"Total due: Invoice"}]}}"#;
+            let loc = r#"{"parser":{"v":"paddle-region-v1","boxes":[{"b":[100,200,600,300],"c":"text","t":"Total due: Invoice"}]}}"#;
             let v = [ChunkVec {
                 chunk: 0,
                 kind: VecKind::Image,
@@ -4133,7 +4142,7 @@ mod tests {
             format!(
                 "parsecache1|{}|{}",
                 parser::MODEL_ID,
-                winseek_llama::PARSE_PROMPT_VERSION
+                winseek_llama::REGION_PROMPT_VERSION
             )
         );
     }

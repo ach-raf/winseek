@@ -489,7 +489,30 @@ pub fn run_download(
         let ev = locked(&tracker).finish(&name);
         send(ev, true);
     }
+    if groups.contains(&Group::Parser) {
+        cleanup_old_parser_files(root);
+    }
     Ok(())
+}
+
+/// Remove the two files of the replaced Infinity-Parser2 after the new parser group is installed.
+/// Only the exact app-installed names are touched; anything else in the models folder stays.
+fn cleanup_old_parser_files(root: &Path) {
+    let dir = embedder::models_dir(root);
+    for name in [
+        "Infinity-Parser2-Flash.Q4_K_M.gguf",
+        "Infinity-Parser2-Flash.mmproj-q8_0.gguf",
+    ] {
+        let p = dir.join(name);
+        match std::fs::remove_file(&p) {
+            Ok(()) => eprintln!(
+                "winseek: parser: removed the old parser file {}",
+                p.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => eprintln!("winseek: parser: could not remove {}: {e}", p.display()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- pdfium on demand
@@ -831,6 +854,8 @@ mod tests {
                 "PDF engine (pdfium 7881)",
                 "Document parser model",
                 "Document parser vision projector",
+                "Layout model (PP-DocLayoutV4)",
+                "Layout runtime (ONNX Runtime)",
                 "Reranker model"
             ]
         );
@@ -846,9 +871,11 @@ mod tests {
             [
                 "Document parser model",
                 "Document parser vision projector",
+                "Layout model (PP-DocLayoutV4)",
+                "Layout runtime (ONNX Runtime)",
                 "Reranker model"
             ],
-            "only the parser and the reranker are optional"
+            "only the parser (with its layout stage) and the reranker are optional"
         );
         let rr = p.items.iter().find(|i| i.name == "Reranker model").unwrap();
         assert_eq!((rr.bytes, rr.group), (Some(494_879_136), Group::Reranker));
@@ -859,14 +886,16 @@ mod tests {
             .filter_map(|i| i.bytes)
             .sum();
         let entry = man.model(parser::MODEL_ID, ModelProfile::Default).unwrap();
+        let ort = man.onnxruntime.as_ref().unwrap();
+        let runtime = ort.size + ort.directml.as_ref().unwrap().size;
         assert_eq!(
             parser_bytes,
-            entry.files.iter().map(|f| f.size).sum::<u64>(),
+            entry.files.iter().map(|f| f.size).sum::<u64>() + runtime,
             "sizes come from the manifest"
         );
         assert!(
-            parser_bytes > 1_500_000_000 && parser_bytes < 1_800_000_000,
-            "about 1.6 GB: {parser_bytes}"
+            parser_bytes > 2_000_000_000 && parser_bytes < 2_400_000_000,
+            "about 2.2 GB: {parser_bytes}"
         );
         assert_eq!(
             p.total_bytes_missing,
@@ -876,7 +905,7 @@ mod tests {
         assert!(!p.size_unknown && !p.downloading);
         assert_eq!(p.backend, Backend::Cuda12);
         let cpu = build_plan(d.path(), &man, &det(Backend::Cpu), true);
-        assert_eq!(cpu.items.len(), 7);
+        assert_eq!(cpu.items.len(), 9);
         assert!(cpu.downloading);
         assert_eq!(serde_json::to_value(&cpu).unwrap()["backend"], "cpu");
     }
@@ -895,7 +924,10 @@ mod tests {
         assert!(find_server_exe(&dir).is_some());
         let p = build_plan(d.path(), &man, &det(Backend::Vulkan), false);
         let present: Vec<_> = p.items.iter().map(|i| i.present).collect();
-        assert_eq!(present, [true, true, false, false, false, false, false]);
+        assert_eq!(
+            present,
+            [true, true, false, false, false, false, false, false, false]
+        );
         assert_eq!(p.total_bytes_missing, 554_821_024 + 3_733_154);
         assert!(!p.size_unknown);
     }
@@ -1278,7 +1310,7 @@ mod tests {
         use Group::*;
         assert_eq!(
             groups,
-            [Llama, Llama, Embedder, Embedder, Pdfium, Parser, Parser, Reranker]
+            [Llama, Llama, Embedder, Embedder, Pdfium, Parser, Parser, Parser, Parser, Reranker]
         );
         assert!(p
             .items
@@ -1368,11 +1400,12 @@ mod tests {
 
     #[test]
     fn parser_files_are_only_downloaded_on_request() {
-        let (a, b, pm, pp) = (
+        let (a, b, pm, pp, pl) = (
             vec![7u8; 1000],
             vec![9u8; 500],
             vec![3u8; 800],
             vec![4u8; 400],
+            vec![5u8; 300],
         );
         let base = serve(
             vec![
@@ -1381,8 +1414,9 @@ mod tests {
                 ("/pdfium.tgz", pdfium_tgz()),
                 ("/pm.gguf", pm.clone()),
                 ("/pp.gguf", pp.clone()),
+                ("/pl.onnx", pl.clone()),
             ],
-            5,
+            6,
         );
         let mut man = test_manifest(&base, &a, &b);
         let file = |role, name: &str, body: &[u8]| ModelFile {
@@ -1393,12 +1427,21 @@ mod tests {
             name: None,
             mirrors: vec![],
         };
+        let layout = ModelFile {
+            role: ModelRole::Layout,
+            url: format!("{base}/pl.onnx"),
+            sha256: sha256_hex(&pl),
+            size: pl.len() as u64,
+            name: Some("PP-DocLayoutV4.onnx".into()),
+            mirrors: vec![],
+        };
         man.models.push(ModelEntry {
             id: parser::MODEL_ID.into(),
             profile: ModelProfile::Default,
             files: vec![
                 file(ModelRole::Model, "pm.gguf", &pm),
                 file(ModelRole::Mmproj, "pp.gguf", &pp),
+                layout,
             ],
         });
         let d = tempfile::tempdir().unwrap();
@@ -1415,6 +1458,9 @@ mod tests {
         .unwrap();
         let (m, p) = parser::model_paths(&man, &embedder::models_dir(d.path())).unwrap();
         assert!(!m.exists() && !p.exists(), "the parser is off by default");
+        assert!(
+            parser::layout_path(&man, &embedder::models_dir(d.path())).is_some_and(|l| !l.exists())
+        );
         let mut evs = Vec::new();
         run_download(
             d.path(),
@@ -1429,14 +1475,43 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read(&m).unwrap(), pm);
         assert_eq!(std::fs::read(&p).unwrap(), pp);
+        let layout = parser::layout_path(&man, &embedder::models_dir(d.path())).unwrap();
+        assert_eq!(
+            layout.file_name().unwrap(),
+            "PP-DocLayoutV4.onnx",
+            "the manifest name is the stored name"
+        );
+        assert_eq!(std::fs::read(&layout).unwrap(), pl);
         let last = evs.last().unwrap();
         assert_eq!(
             (last.overall_downloaded, last.overall_total),
-            (1200, 1200),
+            (1500, 1500),
             "progress covers only what was fetched"
         );
         assert!(evs.iter().any(|e| e.item == "Document parser model"));
+        assert!(evs
+            .iter()
+            .any(|e| e.item == "Layout model (PP-DocLayoutV4)"));
         let plan = build_plan(d.path(), &man, &det(Backend::Cpu), false);
         assert!(plan.items.iter().filter(|i| i.optional).all(|i| i.present));
+    }
+
+    #[test]
+    fn old_parser_files_are_removed_but_nothing_else_is() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = embedder::models_dir(d.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = [
+            dir.join("Infinity-Parser2-Flash.Q4_K_M.gguf"),
+            dir.join("Infinity-Parser2-Flash.mmproj-q8_0.gguf"),
+        ];
+        for p in &old {
+            std::fs::write(p, b"old").unwrap();
+        }
+        let keep = dir.join("keep.gguf");
+        std::fs::write(&keep, b"keep").unwrap();
+        cleanup_old_parser_files(d.path());
+        assert!(old.iter().all(|p| !p.exists()));
+        assert!(keep.exists(), "only the two old parser files are touched");
     }
 }

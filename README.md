@@ -46,7 +46,7 @@ Requires Windows 10 or 11 (x64). WebView2 is installed automatically if missing.
 
 1. Download `winseek_<version>_x64-setup.exe` from [Releases](https://github.com/ach-raf/winseek/releases). A `.sha256` file sits next to it.
 2. Run it and approve the UAC prompt. Administrator rights are needed once, to install the `searchd` service.
-3. On first launch, choose which models to download. Both are optional and resumable: about 825 MB for search by meaning, about 1.5 GB for the document parser.
+3. On first launch, choose which models to download. Both are optional and resumable: about 825 MB for search by meaning, about 2.2 GB for the document parser (including its layout runtime).
 
 The installer is not code-signed, so SmartScreen will warn you. Choose "More info", then "Run anyway", or build from source.
 
@@ -67,8 +67,8 @@ Any GPU works. An NVIDIA card with CUDA 12.x indexes fastest. AMD and Intel use 
                 ▼              ▼
         ┌───────────────┐ ┌──────────────────────┐
         │ llama-server  │ │ llama-server         │
-        │ EmbeddingGemma│ │ Infinity-Parser2-    │
-        │               │ │ Flash                │
+        │ EmbeddingGemma│ │ PaddleOCR-VL-1.8     │
+        │               │ │ + PP-DocLayoutV4     │
         └───────────────┘ └──────────────────────┘
           spawned on demand · localhost only · stopped when idle
 ```
@@ -109,9 +109,9 @@ Text and images are embedded with EmbeddingGemma-2 (Q8_0 GGUF, about 310 MB plus
 
 ### Document parsing
 
-Windows OCR handles clean screenshots. When extracted text is sparse or garbled (in any script), the page goes to Infinity-Parser2-Flash, a 2B vision model that outputs Markdown with tables as HTML. It is a separate download of about 1.5 GB, optional, and takes roughly 2 to 3 seconds per page on an RTX 3060. From the preview you can copy any detected table as HTML or Markdown.
+Windows OCR handles clean screenshots. When extracted text is sparse or garbled (in any script), the page goes through PaddleOCR-VL-1.8 in two stages: PP-DocLayoutV4 (ONNX Runtime, DirectML or CPU) finds the regions, their reading order and their boxes, then the 0.9B recogniser reads each crop. Tables come back as HTML, and the model covers 100+ languages, with a large gain over the model it replaced on Arabic and other non-Latin scripts. It is a separate download of about 2.2 GB, optional, and takes roughly 3 to 6 seconds per page on an RTX 3060 — faster than the model it replaced on every page of a 20-page A/B. From the preview you can copy any detected table as HTML or Markdown.
 
-It is weak on complex charts and rotated tables. Pages it cannot read confidently are skipped rather than indexed as guesses.
+It is weak on complex charts and seals, which are kept as images. Pages it cannot read confidently are skipped rather than indexed as guesses.
 
 ## Use from AI agents
 
@@ -218,7 +218,7 @@ The release workflow checks that the tag matches both versions, builds the insta
 - [DigUp](https://github.com/ARahim3/DigUp) by Abdur Rahim inspired on-device search by meaning. Its credits lead to [VectorDash](https://github.com/ampersandru/VectorDash), the Windows design reference.
 - [Everything](https://www.voidtools.com/) by David Carpenter, for the scan-and-journal architecture.
 - WizTree and wiztree-rs, the source of the raw `$MFT` scanner in the `ntfs` crate.
-- [llama.cpp](https://github.com/ggml-org/llama.cpp), EmbeddingGemma-2, [Infinity-Parser2-Flash](https://huggingface.co/infly/Infinity-Parser2-Flash), pdfium, sqlite-vec and Tauri.
+- [llama.cpp](https://github.com/ggml-org/llama.cpp), EmbeddingGemma-2, [PaddleOCR-VL-1.8](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8) with [PP-DocLayoutV4](https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx), ONNX Runtime, pdfium, sqlite-vec and Tauri.
 
 Third-party licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

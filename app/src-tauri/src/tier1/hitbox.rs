@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn parser_boxes_are_normalised_0_1000_and_tables_match_cell_text_only() {
-        let loc = r#"{"page":2,"parser":{"v":"doc2json-v1","boxes":[
+        let loc = r#"{"page":2,"parser":{"v":"paddle-region-v1","boxes":[
             {"b":[100,200,600,300],"c":"text","t":"Total due: 1,869.00"},
             {"b":[100,400,900,500],"c":"table","t":"<table><tr><td>Item</td></tr></table>"},
             {"b":[0,0,0,0],"c":"text","t":"total degenerate"}]}}"#;

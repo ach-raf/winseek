@@ -148,11 +148,13 @@ const MOCK_ITEMS: MockItem[] = [
   { name: "EmbeddingGemma-2 vision projector", bytes: 554821024, real: 554821024, group: "embedder" },
   { name: "PDF engine (pdfium 7881)", bytes: 3733154, real: 3733154, group: "pdfium" },
 ];
-// Optional document parser (Infinity-Parser2). ?parser=0: not installed, so the preview shows the disabled item
-// and Setup offers the download.
+// Optional document parser (PaddleOCR-VL-1.8 + PP-DocLayoutV4). ?parser=0: not installed, so the
+// preview shows the disabled item and Setup offers the download.
 const PARSER_ITEMS: MockItem[] = [
-  { name: "Document parser model", bytes: 1274396736, real: 1274396736, group: "parser" },
-  { name: "Document parser vision projector", bytes: 336000000, real: 336000000, group: "parser" },
+  { name: "Document parser model", bytes: 935768736, real: 935768736, group: "parser" },
+  { name: "Document parser vision projector", bytes: 881770560, real: 881770560, group: "parser" },
+  { name: "Layout model (PP-DocLayoutV4)", bytes: 136864450, real: 136864450, group: "parser" },
+  { name: "Layout runtime (ONNX Runtime)", bytes: 220191089, real: 220191089, group: "parser" },
 ];
 // Optional result refiner (Qwen3-Reranker). ?reranker=0: not installed, so Settings offers the download.
 const RERANK_ITEMS: MockItem[] = [
@@ -379,11 +381,12 @@ function mockStatusPage(): StatusPage {
         ],
       },
       parser: {
-        model_id: "infinity-parser2-flash",
+        model_id: "paddleocr-vl-1.8",
         present: parserHave(),
         files: [
-          { name: "Infinity-Parser2-Flash.Q4_K_M.gguf", role: "model", expected_bytes: 1274396736, bytes: parserHave() ? 1274396736 : null },
-          { name: "Infinity-Parser2-Flash.mmproj-q8_0.gguf", role: "mmproj", expected_bytes: 336000000, bytes: parserHave() ? 336000000 : null },
+          { name: "PaddleOCR-VL-1.8-GGUF.gguf", role: "model", expected_bytes: 935768736, bytes: parserHave() ? 935768736 : null },
+          { name: "PaddleOCR-VL-1.8-GGUF-mmproj.gguf", role: "mmproj", expected_bytes: 881770560, bytes: parserHave() ? 881770560 : null },
+          { name: "PP-DocLayoutV4.onnx", role: "layout", expected_bytes: 136864450, bytes: parserHave() ? 136864450 : null },
         ],
         server: parserServer(now),
         queue: parserHave()

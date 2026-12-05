@@ -43,8 +43,8 @@ pub const OTHER_PROMPTS: [&str; 6] = [
     "a product photo",
 ];
 
-/// Would the document parser plausibly beat this OCR text? Script-agnostic — Infinity-Parser2
-/// reads Latin, CJK and Arabic alike (verified live 2026-10-15 on a Moroccan ID card), so the old
+/// Would the document parser plausibly beat this OCR text? Script-agnostic — PaddleOCR-VL-1.8
+/// reads Latin, CJK and Arabic alike (A/B 2026-12-05: Arabic word recall 88% vs 42%), so the old
 /// Latin/CJK language gate only blocked good parses. Text that is sparse (little came out of a
 /// page) or junk-heavy (mostly punctuation and symbols) is worth replacing; anything else keeps
 /// its OCR text and saves the GPU.

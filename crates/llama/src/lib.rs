@@ -20,7 +20,7 @@ pub use backend::{detect_backend, Backend, Detected};
 pub use embed::EmbedClient;
 pub use fetch::{fetch, fetch_with, rewrite_hf, sha256_file, sha256_hex, FetchOptions, Progress};
 pub use manifest::{Manifest, ModelProfile, ModelRole};
-pub use parse::{Element, ParseClient, Parsed, Table, PARSE_PROMPT_VERSION};
+pub use parse::{Element, ParseClient, Parsed, Table, REGION_PROMPT_VERSION};
 pub use reaper::{Clock, IdleReaper, IdleSlot, SystemClock};
 pub use rerank::RerankClient;
 pub use server::{fallback_chain, fallback_order, LlamaServer, Profile, Role, SpawnConfig};

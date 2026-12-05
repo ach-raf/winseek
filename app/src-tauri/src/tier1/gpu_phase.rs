@@ -11,7 +11,7 @@ use winseek_llama::Profile;
 pub enum Gpu {
     /// EmbeddingGemma-2 + mmproj (`Role::EmbedIndex`).
     Index,
-    /// Infinity-Parser2 (`Role::Parser`).
+    /// the document parser (`Role::Parser`).
     Parser,
 }
 

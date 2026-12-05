@@ -305,7 +305,7 @@ pub struct ParserLiveDto {
     pub age_s: u64,
 }
 
-/// The document parser (Infinity-Parser2): files, server, queue and the performance profile.
+/// The document parser (PaddleOCR-VL-1.8): files, server, queue and the performance profile.
 #[derive(Debug, Clone, Serialize)]
 pub struct ParserDto {
     pub model_id: &'static str,
@@ -1061,7 +1061,7 @@ mod tests {
         assert_eq!(v["models"]["pdfium"]["build"], "7881");
         assert_eq!(v["models"]["server"]["running"], false);
         assert_eq!(v["models"]["server"]["idle_unload_s"], 120);
-        assert_eq!(v["models"]["parser"]["model_id"], "infinity-parser2-flash");
+        assert_eq!(v["models"]["parser"]["model_id"], "paddleocr-vl-1.8");
         assert_eq!(v["models"]["parser"]["queue"]["queued"], 0);
         assert_eq!(v["models"]["parser"]["queue"]["skipped"], 0);
         assert!(
@@ -1113,16 +1113,17 @@ mod tests {
             live: None,
         };
         let none = parser_section(Some(dir.path()), &man, state.clone());
-        assert_eq!(none.files.len(), 2);
+        assert_eq!(none.files.len(), 3);
         assert!(none
             .files
             .iter()
             .all(|f| f.bytes.is_none() && f.expected_bytes > 0));
         assert_eq!(
             none.files.iter().map(|f| f.role).collect::<Vec<_>>(),
-            ["model", "mmproj"]
+            ["model", "mmproj", "layout"]
         );
-        assert_eq!(none.files[0].name, "Infinity-Parser2-Flash.Q4_K_M.gguf");
+        assert_eq!(none.files[0].name, "PaddleOCR-VL-1.8-GGUF.gguf");
+        assert_eq!(none.files[2].name, "PP-DocLayoutV4.onnx");
         assert_eq!(
             (
                 none.server.running,

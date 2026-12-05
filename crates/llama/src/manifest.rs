@@ -245,21 +245,41 @@ mod tests {
                 assert!(e.size.is_some_and(|s| s > 0), "{} has no size", e.url);
             }
         }
-        let q4 = m
-            .model("infinity-parser2-flash", ModelProfile::Default)
-            .unwrap();
-        assert_eq!(q4.files.len(), 2);
-        assert_eq!(
-            q4.files[0].file_name(),
-            "Infinity-Parser2-Flash.Q4_K_M.gguf"
+        let p = m.model("paddleocr-vl-1.8", ModelProfile::Default).unwrap();
+        assert_eq!(p.files.len(), 3);
+        assert_eq!(p.files[0].role, ModelRole::Model);
+        assert_eq!(p.files[0].file_name(), "PaddleOCR-VL-1.8-GGUF.gguf");
+        assert_eq!(p.files[1].role, ModelRole::Mmproj);
+        assert_eq!(p.files[1].file_name(), "PaddleOCR-VL-1.8-GGUF-mmproj.gguf");
+        assert_eq!(p.files[2].role, ModelRole::Layout);
+        assert_eq!(p.files[2].file_name(), "PP-DocLayoutV4.onnx");
+        assert!(p.files.iter().all(|f| !is_unpinned(&f.sha256)));
+        assert!(
+            m.model("infinity-parser2-flash", ModelProfile::Default)
+                .is_none(),
+            "the old parser is replaced, not kept alongside"
         );
-        assert_eq!(q4.files[1].role, ModelRole::Mmproj);
-        let q8 = m
-            .model("infinity-parser2-flash", ModelProfile::Quality)
-            .unwrap();
-        assert!(q8.files[0].url.ends_with("Q8_0.gguf"));
+        assert!(m.model("paddleocr-vl-1.8", ModelProfile::Quality).is_none());
         assert!(m.model("embeddinggemma-2", ModelProfile::Default).is_some());
         assert!(m.model("nope", ModelProfile::Default).is_none());
+    }
+
+    #[test]
+    fn onnxruntime_entry_is_pinned() {
+        let m = Manifest::embedded();
+        let o = m.onnxruntime.as_ref().expect("layout runtime in manifest");
+        assert_eq!(o.build, "1.22.0");
+        assert!(o.url.ends_with(".nupkg") && o.url.contains("onnxruntime.directml"));
+        assert!(!is_unpinned(&o.sha256));
+        assert_eq!(o.size, 17_898_472);
+        assert_eq!(o.member_files()[0].1, "onnxruntime.dll");
+        let d = o.directml.as_ref().expect("DirectML package in manifest");
+        assert_eq!(d.build, "1.15.4");
+        assert_eq!(d.dll_name(), "DirectML.dll");
+        assert!(!is_unpinned(&d.sha256));
+        // a manifest without the section stays valid (older stores / minimal test manifests)
+        let j = r#"{"llama":{"build":"b1","assets":[]},"pdfium":{"build":"1","url":"u","sha256":"s","size":1,"member":"bin/pdfium.dll"},"models":[]}"#;
+        assert!(Manifest::parse(j).unwrap().onnxruntime.is_none());
     }
 
     #[test]

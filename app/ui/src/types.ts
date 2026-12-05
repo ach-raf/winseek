@@ -241,7 +241,7 @@ export interface StatusReason {
 }
 export interface StatusModelFile {
   name: string;
-  role: "model" | "mmproj";
+  role: "model" | "mmproj" | "layout";
   expected_bytes: number;
   /** On-disk size; null when the file is missing. */
   bytes: number | null;
@@ -272,7 +272,7 @@ export interface RerankSet {
   enabled: boolean;
   state: RerankState;
 }
-/** The document parser (Infinity-Parser2) as the status page shows it. */
+/** The document parser (PaddleOCR-VL-1.8) as the status page shows it. */
 export interface StatusParser {
   model_id: string;
   /** Model files and a llama build are on disk, so it can run. */

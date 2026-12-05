@@ -18,7 +18,7 @@ pub enum Role {
     EmbedQuery,
     /// EmbeddingGemma-2 with the mmproj for image/document indexing: GPU, ubatch >= 768.
     EmbedIndex,
-    /// Chat / vision parsing (Infinity-Parser2).
+    /// Chat / vision document parsing (PaddleOCR-VL-1.8).
     Parser,
     /// Qwen3-Reranker-0.6B (`/v1/rerank`): GPU (~0.5 GB) except in `Low`, one slot. The ubatch holds
     /// a whole query + document pair, otherwise llama-server rejects the request.

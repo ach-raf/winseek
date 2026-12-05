@@ -312,7 +312,7 @@ function ParserRows({ p }: { p: StatusParser }) {
   const handled = run ? run.done + run.failed + run.skipped : 0;
   return (
     <Grp title="Document parser">
-      <Kv k="Document parser" title="Infinity-Parser2 reads scans, receipts and screenshots into text and tables">
+      <Kv k="Document parser" title="PaddleOCR-VL reads scans, receipts and screenshots into text and tables, in 100+ languages">
         {p.model_id}
         {p.present ? " · installed" : <span className="st-miss"> · not installed (optional, add it in Setup)</span>}
       </Kv>
