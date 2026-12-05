@@ -61,8 +61,8 @@ the text layer of PDFs (`page` for one page, whole document otherwise), or the O
 Refuses binary files (\"no text\"). Caps output at `max_chars` (default 20000) and reports truncated:true. \
 Subject to the user's content scope: indexed folders only, or any file.";
 
-const PARSE_DOCUMENT_DESC: &str = "Run the document parser (Infinity-Parser) on a scanned PDF or document image and \
-return markdown with tables. Slow: 10-60 s on GPU, longer on CPU; the parser models must be installed \
+const PARSE_DOCUMENT_DESC: &str = "Run the document parser (PaddleOCR-VL) on a scanned PDF or document image and \
+return markdown with tables. Slow: about 3-10 s per page on a GPU, longer on CPU; the parser models must be installed \
 (error \"parser not installed\" otherwise). Use read_text first — it is instant when the text layer is good.";
 
 const FIND_APPS_DESC: &str = "Find installed applications, Windows Settings pages and built-in system commands by name \
