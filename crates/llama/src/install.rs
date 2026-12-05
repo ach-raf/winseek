@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::backend::Backend;
 use crate::fetch::{fetch_with, rewrite_hf, FetchOptions, Progress};
-use crate::manifest::{FfmpegManifest, Manifest, PdfiumManifest};
+use crate::manifest::{FfmpegManifest, Manifest, OnnxRuntimeManifest, PdfiumManifest};
 use crate::{Error, Result};
 
 pub fn install_dir(root: &Path, build: &str, backend: Backend) -> PathBuf {
@@ -121,6 +121,124 @@ pub fn install_llama_with(
     let _ = fs::remove_dir_all(&dir);
     fs::rename(&tmp, &dir)?;
     find_server_exe(&dir).ok_or_else(|| Error::NotFound("llama-server after install".into()))
+}
+
+// ---------------------------------------------------------------- onnx runtime
+
+/// `<root>/onnxruntime/<build>/`.
+pub fn onnxruntime_dir(root: &Path, ort: &OnnxRuntimeManifest) -> PathBuf {
+    root.join("onnxruntime").join(&ort.build)
+}
+
+/// The DLL handed to `ort::init_from` (load-dynamic). `DirectML.dll` sits next to it.
+pub fn onnxruntime_dll(root: &Path, ort: &OnnxRuntimeManifest) -> PathBuf {
+    onnxruntime_dir(root, ort).join("onnxruntime.dll")
+}
+
+/// The installed ONNX Runtime DLL, when the pinned build (and its DirectML companion, if the
+/// manifest names one) is on disk.
+pub fn resolve_onnxruntime(root: &Path, manifest: &Manifest) -> Option<PathBuf> {
+    let ort = manifest.onnxruntime.as_ref()?;
+    let dir = onnxruntime_dir(root, ort);
+    let dll = dir.join("onnxruntime.dll");
+    if !dll.is_file() {
+        return None;
+    }
+    if let Some(dm) = &ort.directml {
+        if !dir.join(dm.dll_name()).is_file() {
+            return None;
+        }
+    }
+    Some(dll)
+}
+
+/// Download (resumable, sha256-verified) and unpack the pinned ONNX Runtime DLLs. The packages
+/// are NuGet `.nupkg` zips; only the named members are read. Extraction goes to a temp dir first
+/// so a crash never leaves a half-populated runtime. Idempotent.
+pub fn install_onnxruntime_with(
+    root: &Path,
+    manifest: &Manifest,
+    opts: &FetchOptions,
+    progress: &mut dyn FnMut(&str, Progress),
+) -> Result<PathBuf> {
+    let ort = manifest
+        .onnxruntime
+        .as_ref()
+        .ok_or_else(|| Error::NotFound("onnxruntime entry in manifest".into()))?;
+    let dir = onnxruntime_dir(root, ort);
+    let dll = dir.join("onnxruntime.dll");
+    if resolve_onnxruntime(root, manifest).is_some() {
+        return Ok(dll);
+    }
+    let dl = root.join("downloads");
+    let tmp = dir.with_file_name(format!("{}.tmp", ort.build));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+    let result = (|| -> Result<()> {
+        let name = ort.url.rsplit('/').next().unwrap_or("onnxruntime.nupkg");
+        let dest = dl.join(format!("ort-{}-{name}", ort.build));
+        eprintln!(
+            "winseek: onnxruntime {}: downloading {}",
+            ort.build, ort.url
+        );
+        fetch_with(
+            std::slice::from_ref(&ort.url),
+            &dest,
+            &ort.sha256,
+            opts,
+            &mut |p| progress(name, p),
+        )?;
+        if opts.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        for (member, file) in ort.member_files() {
+            extract_zip_member(&dest, member, &tmp.join(file))?;
+            eprintln!("winseek: onnxruntime {}: extracted {member}", ort.build);
+        }
+        if let Some(dm) = &ort.directml {
+            let name = dm.url.rsplit('/').next().unwrap_or("directml.nupkg");
+            let dest = dl.join(format!("directml-{}-{name}", dm.build));
+            eprintln!("winseek: directml {}: downloading {}", dm.build, dm.url);
+            fetch_with(
+                std::slice::from_ref(&dm.url),
+                &dest,
+                &dm.sha256,
+                opts,
+                &mut |p| progress(name, p),
+            )?;
+            if opts.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            extract_zip_member(&dest, &dm.member, &tmp.join(dm.dll_name()))?;
+            eprintln!("winseek: directml {}: extracted {}", dm.build, dm.member);
+        }
+        if !tmp.join("onnxruntime.dll").is_file() {
+            return Err(Error::NotFound(
+                "onnxruntime.dll in the extracted package".into(),
+            ));
+        }
+        if let Some(dm) = &ort.directml {
+            if !tmp.join(dm.dll_name()).is_file() {
+                return Err(Error::NotFound(format!(
+                    "{} in the extracted package",
+                    dm.dll_name()
+                )));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    let _ = fs::remove_dir_all(&dir);
+    fs::rename(&tmp, &dir)?;
+    eprintln!(
+        "winseek: onnxruntime {} installed in {}",
+        ort.build,
+        dir.display()
+    );
+    Ok(dll)
 }
 
 // ---------------------------------------------------------------- pdfium
@@ -488,6 +606,70 @@ mod tests {
             Err(Error::Zip(_))
         ));
         assert!(!d.join("evil.txt").exists());
+    }
+
+    #[test]
+    fn onnxruntime_paths_and_presence() {
+        use crate::manifest::DirectMlManifest;
+        let d = tmp("ort");
+        let mut m = Manifest::embedded();
+        m.onnxruntime = Some(OnnxRuntimeManifest {
+            build: "1.22.0".into(),
+            url: "https://x/ort.nupkg".into(),
+            sha256: "s".into(),
+            size: 1,
+            members: vec![
+                "runtimes/win-x64/native/onnxruntime.dll".into(),
+                "runtimes/win-x64/native/onnxruntime_providers_shared.dll".into(),
+            ],
+            directml: Some(DirectMlManifest {
+                build: "1.15.4".into(),
+                url: "https://x/dml.nupkg".into(),
+                sha256: "s".into(),
+                size: 1,
+                member: "bin/x64-win/DirectML.dll".into(),
+            }),
+        });
+        let ort = m.onnxruntime.as_ref().unwrap();
+        assert_eq!(
+            onnxruntime_dir(&d, ort),
+            d.join("onnxruntime").join("1.22.0")
+        );
+        assert_eq!(
+            ort.member_files(),
+            [
+                ("runtimes/win-x64/native/onnxruntime.dll", "onnxruntime.dll"),
+                (
+                    "runtimes/win-x64/native/onnxruntime_providers_shared.dll",
+                    "onnxruntime_providers_shared.dll"
+                )
+            ]
+        );
+        assert!(resolve_onnxruntime(&d, &m).is_none());
+        let dir = onnxruntime_dir(&d, ort);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("onnxruntime.dll"), b"MZ").unwrap();
+        assert!(
+            resolve_onnxruntime(&d, &m).is_none(),
+            "DirectML.dll is part of the install"
+        );
+        fs::write(dir.join("DirectML.dll"), b"MZ").unwrap();
+        assert_eq!(
+            resolve_onnxruntime(&d, &m),
+            Some(dir.join("onnxruntime.dll"))
+        );
+        // a CPU-only manifest needs no DirectML.dll
+        let mut cpu = m.clone();
+        cpu.onnxruntime.as_mut().unwrap().directml = None;
+        assert!(resolve_onnxruntime(&d, &cpu).is_some());
+        // and no entry at all means not installed
+        let mut none = m.clone();
+        none.onnxruntime = None;
+        assert!(resolve_onnxruntime(&d, &none).is_none());
+        assert!(matches!(
+            install_onnxruntime_with(&d, &none, &FetchOptions::default(), &mut |_, _| {}),
+            Err(Error::NotFound(_))
+        ));
     }
 
     #[test]

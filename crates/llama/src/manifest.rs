@@ -15,6 +15,10 @@ pub struct Manifest {
     /// Pinned ffmpeg sidecar (audio / video decoding for Tier 1). Absent = media search is off.
     #[serde(default)]
     pub ffmpeg: Option<FfmpegManifest>,
+    /// Pinned ONNX Runtime + DirectML DLLs for the layout model. Absent = the document parser
+    /// cannot run (its layout stage needs them).
+    #[serde(default)]
+    pub onnxruntime: Option<OnnxRuntimeManifest>,
     pub models: Vec<ModelEntry>,
 }
 
@@ -64,6 +68,52 @@ impl FfmpegManifest {
     }
 }
 
+/// The pinned ONNX Runtime build (and the DirectML runtime it loads) for the layout model.
+/// Both are NuGet packages: the ORT package carries `onnxruntime.dll`, while `DirectML.dll`
+/// lives in Microsoft.AI.DirectML's package.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OnnxRuntimeManifest {
+    /// ONNX Runtime version, e.g. "1.22.0"; names the install directory and must match `ort`'s ABI.
+    pub build: String,
+    /// The Microsoft.ML.OnnxRuntime.DirectML `.nupkg`.
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    /// Members taken out of the package, e.g. "runtimes/win-x64/native/onnxruntime.dll".
+    pub members: Vec<String>,
+    /// `DirectML.dll`: the ORT package does not carry it.
+    #[serde(default)]
+    pub directml: Option<DirectMlManifest>,
+}
+
+/// The Microsoft.AI.DirectML package and the one DLL taken out of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DirectMlManifest {
+    /// Package version, e.g. "1.15.4".
+    pub build: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    /// Path inside the package, e.g. "bin/x64-win/DirectML.dll".
+    pub member: String,
+}
+
+impl DirectMlManifest {
+    pub fn dll_name(&self) -> &str {
+        self.member.rsplit('/').next().unwrap_or(&self.member)
+    }
+}
+
+impl OnnxRuntimeManifest {
+    /// `(member path, file name it is stored as)`.
+    pub fn member_files(&self) -> Vec<(&str, &str)> {
+        self.members
+            .iter()
+            .map(|m| (m.as_str(), m.rsplit('/').next().unwrap_or(m)))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Asset {
     pub backend: Backend,
@@ -90,6 +140,8 @@ pub struct UrlHash {
 pub enum ModelRole {
     Model,
     Mmproj,
+    /// The layout detector (PP-DocLayoutV4 ONNX): boxes, categories, reading order.
+    Layout,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,15 +157,21 @@ pub struct ModelFile {
     pub url: String,
     pub sha256: String,
     pub size: u64,
+    /// File name to store it under, when the URL's last segment is not the name we want
+    /// (the ONNX export downloads as `inference.onnx` and is stored as `PP-DocLayoutV4.onnx`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Alternative download URLs (the pinned sha256 makes any mirror safe).
     #[serde(default)]
     pub mirrors: Vec<String>,
 }
 
 impl ModelFile {
-    /// File name taken from the URL's last path segment.
+    /// The pinned name, else the file name taken from the URL's last path segment.
     pub fn file_name(&self) -> &str {
-        self.url.rsplit('/').next().unwrap_or(&self.url)
+        self.name
+            .as_deref()
+            .unwrap_or_else(|| self.url.rsplit('/').next().unwrap_or(&self.url))
     }
 
     /// `[url, mirrors...]`, each rewritten through `WINSEEK_HF_ENDPOINT` if set.
@@ -281,6 +339,7 @@ mod tests {
             url: "https://huggingface.co/a/b/resolve/main/x.gguf".into(),
             sha256: "s".into(),
             size: 1,
+            name: None,
             mirrors: vec![
                 "https://mirror.example/x.gguf".into(),
                 "https://huggingface.co/c/x.gguf".into(),
@@ -299,6 +358,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(j.mirrors, ["m"]);
+        assert_eq!(j.name, None, "absent name = URL segment");
+        let j: ModelFile = serde_json::from_str(
+            r#"{"role":"layout","url":"https://x/inference.onnx","sha256":"s","size":1,"name":"PP-DocLayoutV4.onnx"}"#,
+        )
+        .unwrap();
+        assert_eq!(j.role, ModelRole::Layout);
+        assert_eq!(j.file_name(), "PP-DocLayoutV4.onnx");
     }
 
     #[test]

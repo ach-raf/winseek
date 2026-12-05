@@ -1,7 +1,8 @@
 //! First-run download of everything Tier 1 needs: the llama.cpp build for the detected GPU
 //! backend plus the default EmbeddingGemma-2 model and mmproj (PLAN "llama.cpp distribution"),
 //! and the pinned pdfium DLL for PDF files (also fetched on its own the first time a PDF is queued).
-//! The document parser (Infinity-Parser2, about 1.6 GB) is an optional extra, off unless asked for.
+//! The document parser (PaddleOCR-VL-1.8 + PP-DocLayoutV4, about 2.2 GB) is an optional extra,
+//! off unless asked for; its layout stage also brings ONNX Runtime + DirectML.
 //!
 //! `models_plan` shows sizes up front; `models_download` runs in a background thread and emits
 //! `models-progress` / `models-done` events; `models_cancel` aborts but keeps `.part` files, so
@@ -17,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use winseek_llama::import::{configured_dirs, import_file};
 use winseek_llama::install::{
-    install_ffmpeg_with, install_llama_with, install_pdfium_with, resolve_exe,
+    install_ffmpeg_with, install_llama_with, install_onnxruntime_with, install_pdfium_with,
+    resolve_exe, resolve_onnxruntime,
 };
 use winseek_llama::manifest::ModelFile;
 use winseek_llama::{
@@ -96,6 +98,8 @@ enum Source {
     Pdfium {
         file: String,
     },
+    /// The pinned ONNX Runtime + DirectML packages (layout stage of the document parser).
+    OnnxRuntime,
 }
 
 struct Job {
@@ -153,6 +157,7 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
             let name = match f.role {
                 ModelRole::Model => "EmbeddingGemma-2 model",
                 ModelRole::Mmproj => "EmbeddingGemma-2 vision projector",
+                ModelRole::Layout => continue, // never part of the embedder
             };
             out.push(Job {
                 item: PlanItem {
@@ -190,6 +195,7 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
             let name = match f.role {
                 ModelRole::Model => "Document parser model",
                 ModelRole::Mmproj => "Document parser vision projector",
+                ModelRole::Layout => "Layout model (PP-DocLayoutV4)",
             };
             out.push(Job {
                 item: PlanItem {
@@ -202,6 +208,19 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
                 source: Source::Model(f.clone()),
             });
         }
+    }
+    if let Some(ort) = &manifest.onnxruntime {
+        let bytes = ort.size + ort.directml.as_ref().map_or(0, |d| d.size);
+        out.push(Job {
+            item: PlanItem {
+                name: "Layout runtime (ONNX Runtime)".into(),
+                bytes: Some(bytes),
+                present: resolve_onnxruntime(root, manifest).is_some(),
+                optional: true,
+                group: Group::Parser,
+            },
+            source: Source::OnnxRuntime,
+        });
     }
     if let Some(entry) = manifest.model(reranker::MODEL_ID, ModelProfile::Default) {
         let dir = embedder::models_dir(root);
@@ -431,6 +450,40 @@ pub fn run_download(
                 let ev = locked(&tracker).update(&name, p);
                 send(ev, false);
             }
+        })
+        .map_err(err)?;
+        let ev = locked(&tracker).finish(&name);
+        send(ev, true);
+    }
+    for j in &jobs {
+        let Source::OnnxRuntime = &j.source else {
+            continue;
+        };
+        if j.item.present {
+            continue;
+        }
+        let name = j.item.name.clone();
+        let Some(ort) = manifest.onnxruntime.as_ref() else {
+            return Err("manifest has no onnxruntime entry".into());
+        };
+        let total = j.item.bytes;
+        let dm_name = ort.directml.as_ref().map(|d| zip_name(&d.url).to_string());
+        let ort_size = ort.size;
+        install_onnxruntime_with(root, manifest, opts, &mut |file, p| {
+            // Two packages, one plan item: the second file's progress continues after the first.
+            let offset = if dm_name.as_deref() == Some(file) {
+                ort_size
+            } else {
+                0
+            };
+            let ev = locked(&tracker).update(
+                &name,
+                Progress {
+                    downloaded: offset + p.downloaded,
+                    total,
+                },
+            );
+            send(ev, false);
         })
         .map_err(err)?;
         let ev = locked(&tracker).finish(&name);
@@ -985,6 +1038,7 @@ mod tests {
             url: format!("{base}/{name}"),
             sha256: sha256_hex(body),
             size: body.len() as u64,
+            name: None,
             mirrors: vec![],
         };
         let tgz = pdfium_tgz();
@@ -1001,6 +1055,7 @@ mod tests {
                 member: "bin/pdfium.dll".into(),
             },
             ffmpeg: None,
+            onnxruntime: None,
             models: vec![ModelEntry {
                 id: embedder::MODEL_ID.into(),
                 profile: ModelProfile::Default,
@@ -1335,6 +1390,7 @@ mod tests {
             url: format!("{base}/{name}"),
             sha256: sha256_hex(body),
             size: body.len() as u64,
+            name: None,
             mirrors: vec![],
         };
         man.models.push(ModelEntry {

@@ -539,6 +539,7 @@ fn files_of(manifest: &Manifest, id: &str, dir: &Path) -> Vec<ModelFileDto> {
             role: match f.role {
                 ModelRole::Model => "model",
                 ModelRole::Mmproj => "mmproj",
+                ModelRole::Layout => "layout",
             },
             expected_bytes: f.size,
             bytes: std::fs::metadata(dir.join(f.file_name()))
