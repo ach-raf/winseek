@@ -643,4 +643,131 @@ mod tests {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
+
+    /// Live two-stage parse of one page. Needs the PaddleOCR-VL GGUF + projector, the
+    /// PP-DocLayoutV4 ONNX and the ONNX Runtime DLL, plus a page image:
+    /// `WINSEEK_LLAMA_EXE`, `WINSEEK_P18_MODEL`, `WINSEEK_P18_MMPROJ`,
+    /// `WINSEEK_LAYOUT_MODEL`, `WINSEEK_ORT_DLL`, `WINSEEK_PAGE`.
+    #[test]
+    #[ignore = "needs the PaddleOCR-VL / PP-DocLayoutV4 / ONNX Runtime files and WINSEEK_PAGE"]
+    fn parse_region_page_live() {
+        let env =
+            |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("{k} not set")));
+        let raw = std::fs::read(env("WINSEEK_PAGE")).unwrap();
+        let jpeg = winseek_llama::prep::prepare_jpeg_long(&raw, 1024).unwrap();
+        let cfg = SpawnConfig {
+            role: Role::Parser,
+            health_timeout: Duration::from_secs(180),
+            ..Default::default()
+        };
+        let srv = LlamaServer::spawn_with(
+            &env("WINSEEK_LLAMA_EXE"),
+            &env("WINSEEK_P18_MODEL"),
+            Some(&env("WINSEEK_P18_MMPROJ")),
+            &[],
+            &cfg,
+        )
+        .unwrap();
+        let client = ParseClient::new(&srv.base_url(), srv.api_key());
+        let mut layout =
+            LayoutSession::new(&env("WINSEEK_LAYOUT_MODEL"), &env("WINSEEK_ORT_DLL"), true)
+                .unwrap();
+        let t = std::time::Instant::now();
+        let parsed = parse_region_page(&mut layout, &client, &jpeg, 2).unwrap();
+        eprintln!(
+            "parsed {} element(s) in {:.2} s",
+            parsed.elements.len(),
+            t.elapsed().as_secs_f64()
+        );
+        eprintln!("{}", parsed.markdown());
+        assert!(!parsed.elements.is_empty());
+    }
+
+    /// A/B gate: the old one-shot engine vs the two-stage pipeline over every page image in
+    /// `WINSEEK_AB_DIR`, writing both markdowns to `WINSEEK_AB_OUT` and a CSV to stdout.
+    /// Env: `WINSEEK_LLAMA_EXE`, `WINSEEK_OLD_MODEL`, `WINSEEK_OLD_MMPROJ`, `WINSEEK_P18_MODEL`,
+    /// `WINSEEK_P18_MMPROJ`, `WINSEEK_LAYOUT_MODEL`, `WINSEEK_ORT_DLL`, `WINSEEK_AB_DIR`,
+    /// `WINSEEK_AB_OUT`.
+    #[test]
+    #[ignore = "A/B gate; needs both parser model sets, the layout model, ORT and WINSEEK_AB_DIR"]
+    fn ab_live() {
+        let env =
+            |k: &str| PathBuf::from(std::env::var(k).unwrap_or_else(|_| panic!("{k} not set")));
+        let exe = env("WINSEEK_LLAMA_EXE");
+        let dir = env("WINSEEK_AB_DIR");
+        let out = env("WINSEEK_AB_OUT");
+        std::fs::create_dir_all(&out).unwrap();
+        let cfg = SpawnConfig {
+            role: Role::Parser,
+            health_timeout: Duration::from_secs(180),
+            ..Default::default()
+        };
+        let old_srv = LlamaServer::spawn_with(
+            &exe,
+            &env("WINSEEK_OLD_MODEL"),
+            Some(&env("WINSEEK_OLD_MMPROJ")),
+            &[],
+            &cfg,
+        )
+        .unwrap();
+        let new_srv = LlamaServer::spawn_with(
+            &exe,
+            &env("WINSEEK_P18_MODEL"),
+            Some(&env("WINSEEK_P18_MMPROJ")),
+            &[],
+            &cfg,
+        )
+        .unwrap();
+        let old_client = ParseClient::new(&old_srv.base_url(), old_srv.api_key());
+        let new_client = ParseClient::new(&new_srv.base_url(), new_srv.api_key());
+        let mut layout =
+            LayoutSession::new(&env("WINSEEK_LAYOUT_MODEL"), &env("WINSEEK_ORT_DLL"), true)
+                .unwrap();
+        let mut pages: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                matches!(
+                    p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase),
+                    Some(e) if e == "png" || e == "jpg" || e == "jpeg"
+                )
+            })
+            .filter(|p| !p.to_string_lossy().contains("-1024"))
+            .collect();
+        pages.sort();
+        println!("page,old_s,new_s,old_el,new_el,old_chars,new_chars,old_tables,new_tables");
+        for p in &pages {
+            let stem = p.file_stem().unwrap().to_string_lossy();
+            let raw = std::fs::read(p).unwrap();
+            let jpeg = winseek_llama::prep::prepare_jpeg_long(&raw, 1024).unwrap();
+            let t = std::time::Instant::now();
+            let old = old_client.parse_image_jpeg(&jpeg);
+            let old_s = t.elapsed().as_secs_f64();
+            let t = std::time::Instant::now();
+            let new = parse_region_page(&mut layout, &new_client, &jpeg, 2);
+            let new_s = t.elapsed().as_secs_f64();
+            let stat = |p: Option<&Parsed>| match p {
+                Some(p) => (
+                    p.elements.len(),
+                    p.plain_text().chars().count(),
+                    p.tables().len(),
+                    p.markdown(),
+                ),
+                None => (0, 0, 0, String::new()),
+            };
+            let (oe, oc, ot, om) = stat(old.as_ref().ok());
+            let (ne, nc, nt, nm) = stat(new.as_ref().ok());
+            if let Err(e) = &old {
+                eprintln!("A/B old {stem}: {e}");
+            }
+            if let Err(e) = &new {
+                eprintln!("A/B new {stem}: {e}");
+            }
+            std::fs::write(out.join(format!("old-{stem}.md")), om).unwrap();
+            std::fs::write(out.join(format!("new-{stem}.md")), nm).unwrap();
+            println!("{stem},{old_s:.2},{new_s:.2},{oe},{ne},{oc},{nc},{ot},{nt}");
+        }
+        assert_eq!(pages.len(), 20, "expected the 20-page A/B set");
+    }
 }
