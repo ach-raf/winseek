@@ -8,6 +8,7 @@ members = [
     "crates/ipc",
     "crates/store",
     "crates/llama",
+    "crates/layout",
     "tools/eval",
     "searchd",
     "mcp",

@@ -1,0 +1,12 @@
+[package]
+name = "winseek-layout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false }
+# ONNX Runtime is shipped by the app and loaded at run time (the pinned build is DirectML;
+# the CPU path uses the same DLL). See `crates/layout/LICENSE-PP-DOCLAYOUTV4`.
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "directml"] }
