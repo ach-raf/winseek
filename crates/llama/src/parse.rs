@@ -177,6 +177,186 @@ fn has_table_html(s: &str) -> bool {
     l.contains("<table") || l.contains("<tr")
 }
 
+/// The OTSL tags PaddleOCR-VL's table recogniser emits (PaddleX `uilts.py`).
+const OTSL_TAGS: [&str; 6] = ["<nl>", "<fcel>", "<ecel>", "<lcel>", "<ucel>", "<xcel>"];
+
+fn is_otsl_tag(s: &str) -> bool {
+    OTSL_TAGS.contains(&s)
+}
+
+/// Split an OTSL table into tags and text runs, whitespace-only runs dropped (PaddleX
+/// `otsl_extract_tokens_and_text`).
+fn otsl_parts(s: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = s;
+    while !rest.is_empty() {
+        if let Some(tag) = OTSL_TAGS.iter().find(|t| rest.starts_with(**t)) {
+            parts.push((*tag).to_string());
+            rest = &rest[tag.len()..];
+        } else {
+            let next = OTSL_TAGS
+                .iter()
+                .filter_map(|t| rest.find(t))
+                .min()
+                .unwrap_or(rest.len());
+            let text = &rest[..next];
+            if !text.trim().is_empty() {
+                parts.push(text.to_string());
+            }
+            rest = &rest[next..];
+        }
+    }
+    parts
+}
+
+/// One table cell: text, spans, and where it starts (0-based).
+#[derive(Debug, Clone, PartialEq)]
+struct OtslCell {
+    text: String,
+    row_span: usize,
+    col_span: usize,
+    row: usize,
+    col: usize,
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Convert PaddleOCR-VL's OTSL table markup (`<fcel>cell<fcel>cell<nl>...`) to the HTML table
+/// our parser contract stores, including row/col spans — the port of PaddleX's
+/// `otsl_extract_tokens_and_text` / `otsl_parse_texts` / `export_to_html`. `None` when the
+/// input holds no OTSL cell (not a table).
+pub fn otsl_to_html(s: &str) -> Option<String> {
+    let parts = otsl_parts(s);
+    if !parts.iter().any(|p| p == "<fcel>" || p == "<ecel>") {
+        return None;
+    }
+    // Rows of tokens (PaddleX's split_row_tokens), padded to the widest row.
+    let mut rows: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for p in &parts {
+        if !is_otsl_tag(p) {
+            continue;
+        }
+        if p == "<nl>" {
+            if !cur.is_empty() {
+                rows.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(p.as_str());
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let ncols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    for row in &mut rows {
+        while row.len() < ncols {
+            row.push("<ecel>");
+        }
+    }
+    let count_right = |r: usize, c: usize, which: &[&str]| -> usize {
+        let mut n = 0;
+        let mut j = c;
+        while j < rows[r].len() && which.contains(&rows[r][j]) {
+            n += 1;
+            j += 1;
+        }
+        n
+    };
+    let count_down = |r: usize, c: usize, which: &[&str]| -> usize {
+        let mut n = 0;
+        let mut i = r;
+        while i < rows.len() && c < rows[i].len() && which.contains(&rows[i][c]) {
+            n += 1;
+            i += 1;
+        }
+        n
+    };
+    // Walk the token/text stream: a cell token consumes its following text run (if any).
+    let mut cells: Vec<OtslCell> = Vec::new();
+    let (mut r_idx, mut c_idx) = (0usize, 0usize);
+    let mut i = 0usize;
+    while i < parts.len() {
+        let p = parts[i].as_str();
+        if p == "<fcel>" || p == "<ecel>" {
+            let cell_text = if p == "<fcel>" && i + 1 < parts.len() && !is_otsl_tag(&parts[i + 1]) {
+                parts[i + 1].trim().to_string()
+            } else {
+                String::new()
+            };
+            let mut col_span = 1;
+            if c_idx + 1 < rows[r_idx].len()
+                && matches!(rows[r_idx][c_idx + 1], "<lcel>" | "<xcel>")
+            {
+                col_span += count_right(r_idx, c_idx + 1, &["<lcel>", "<xcel>"]);
+            }
+            let mut row_span = 1;
+            if r_idx + 1 < rows.len()
+                && c_idx < rows[r_idx + 1].len()
+                && matches!(rows[r_idx + 1][c_idx], "<ucel>" | "<xcel>")
+            {
+                row_span += count_down(r_idx + 1, c_idx, &["<ucel>", "<xcel>"]);
+            }
+            cells.push(OtslCell {
+                text: cell_text,
+                row_span,
+                col_span,
+                row: r_idx,
+                col: c_idx,
+            });
+        }
+        if p == "<nl>" {
+            r_idx += 1;
+            c_idx = 0;
+        } else if is_otsl_tag(p) {
+            c_idx += 1;
+        }
+        i += 1;
+    }
+    if cells.is_empty() {
+        return None;
+    }
+    // Grid export: only the cell that starts at a position emits it.
+    let mut out = String::from("<table>");
+    for r in 0..rows.len() {
+        out.push_str("<tr>");
+        for c in 0..ncols {
+            let Some(cell) = cells.iter().find(|x| x.row == r && x.col == c) else {
+                continue;
+            };
+            out.push_str("<td");
+            if cell.row_span > 1 {
+                out.push_str(&format!(" rowspan=\"{}\"", cell.row_span));
+            }
+            if cell.col_span > 1 {
+                out.push_str(&format!(" colspan=\"{}\"", cell.col_span));
+            }
+            out.push('>');
+            out.push_str(&html_escape(cell.text.trim()));
+            out.push_str("</td>");
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</table>");
+    Some(out)
+}
+
 /// Assemble recognised regions (already in reading order) into the stored contract. Boxes become
 /// 0-1000 of the page. A table prompt that came back without table HTML is stored as `text`
 /// (a recogniser failure, not a table), and is logged.
@@ -196,12 +376,21 @@ pub fn assemble(
     for r in regions {
         let mut category = category_for(r.label).to_string();
         let mut text = r.text.trim().to_string();
-        if category == "table" && !has_table_html(&text) {
-            eprintln!(
-                "winseek: parser: table region {:?} came back without table HTML; stored as text",
-                r.bbox_px
-            );
-            category = "text".into();
+        if category == "table" {
+            if !has_table_html(&text) {
+                // The recogniser speaks OTSL, not HTML: convert it, and keep the table only when
+                // the conversion yields real table HTML.
+                if let Some(html) = otsl_to_html(&text) {
+                    text = html;
+                }
+            }
+            if !has_table_html(&text) {
+                eprintln!(
+                    "winseek: parser: table region {:?} came back without a usable table; stored as text",
+                    r.bbox_px
+                );
+                category = "text".into();
+            }
         }
         if category == "figure" {
             text.clear(); // figures carry no text, as before
@@ -803,6 +992,49 @@ mod tests {
         let out = c.recognize_regions(&jobs, 2);
         assert_eq!(out.len(), 5);
         assert!(out.iter().all(|r| r.is_err()));
+    }
+
+    #[test]
+    fn otsl_tables_become_html_with_spans() {
+        assert_eq!(
+            otsl_to_html("<fcel>a<fcel>b<nl><fcel>c<fcel>d<nl>").unwrap(),
+            "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+        );
+        // horizontal merge: the row above spans two columns
+        assert_eq!(
+            otsl_to_html("<fcel>head<lcel><nl><fcel>x<fcel>y<nl>").unwrap(),
+            "<table><tr><td colspan=\"2\">head</td></tr><tr><td>x</td><td>y</td></tr></table>"
+        );
+        // vertical merge
+        assert_eq!(
+            otsl_to_html("<fcel>a<fcel>b<nl><ucel><fcel>c<nl>").unwrap(),
+            "<table><tr><td rowspan=\"2\">a</td><td>b</td></tr><tr><td>c</td></tr></table>"
+        );
+        // cross merge
+        assert_eq!(
+            otsl_to_html("<fcel>a<xcel><nl><xcel><xcel><nl>").unwrap(),
+            "<table><tr><td rowspan=\"2\" colspan=\"2\">a</td></tr><tr></tr></table>"
+        );
+        // empty cells and escaping
+        assert_eq!(
+            otsl_to_html("<fcel>a &amp; b<ecel><nl>").unwrap(),
+            "<table><tr><td>a &amp;amp; b</td><td></td></tr></table>"
+        );
+        assert_eq!(otsl_to_html("plain text, no table"), None);
+        assert_eq!(otsl_to_html(""), None);
+    }
+
+    #[test]
+    fn assemble_converts_otsl_tables() {
+        let regions = vec![RegionOutput {
+            bbox_px: [0, 0, 100, 100],
+            label: "table",
+            text: "<fcel>dim<fcel>value<nl><fcel>768<fcel>64<nl>".into(),
+        }];
+        let p = assemble(&regions, 100, 100, "v");
+        assert_eq!(p.elements[0].category, "table");
+        assert!(p.elements[0].text.starts_with("<table><tr><td>dim</td>"));
+        assert!(p.plain_text().contains("dim\tvalue"));
     }
 
     #[test]
