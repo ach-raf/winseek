@@ -1491,13 +1491,14 @@ export default function App({ backend }: { backend: Backend }) {
         }
       }
       if (overview && !e.altKey && !e.shiftKey) {
-        // Ctrl+arrows / PageUp / PageDown jump between sections; left / right walk the image grid once the
-        // keyboard is in the results (before that they move the caret in the search box).
+        // Ctrl+arrows / PageUp / PageDown jump between sections. Left / right walk a tile grid once the
+        // keyboard is in the results — or right away when the query is empty: the caret has nowhere to
+        // move in an empty box, and a fresh home's first Right must reach the Most used tiles.
         if (e.key === "ArrowDown") return ovStep(e.ctrlKey ? "next" : "down");
         if (e.key === "ArrowUp") return ovStep(e.ctrlKey ? "prev" : "up");
         if (e.key === "PageDown") return ovStep("next");
         if (e.key === "PageUp") return ovStep("prev");
-        if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && navigated.current && isGrid(ovItem?.section)) {
+        if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && (navigated.current || query.trim() === "") && isGrid(ovItem?.section)) {
           return ovStep(e.key === "ArrowLeft" ? "left" : "right");
         }
       }
