@@ -16,6 +16,8 @@ serde_json = { workspace = true }
 winseek-ipc = { path = "../../crates/ipc" }
 winseek-store = { path = "../../crates/store" }
 winseek-llama = { path = "../../crates/llama" }
+# Document-parser layout stage (PP-DocLayoutV4 on ONNX Runtime; DirectML, CPU fallback)
+winseek-layout = { path = "../../crates/layout" }
 # Start-menu watch: the same overlapped ReadDirectoryChangesW watcher searchd uses for FAT drives
 winseek-folder = { path = "../../crates/folder" }
 sha2 = "0.10"

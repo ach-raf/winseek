@@ -22,6 +22,15 @@ use crate::{Error, Result};
 /// The layout prompt (verbatim from scripts/p2-parser-smoke.py).
 pub const PARSE_PROMPT: &str = include_str!("../prompts/doc2json-v1.txt");
 pub const PARSE_PROMPT_VERSION: &str = "doc2json-v1";
+/// Version recorded on pages parsed by the two-stage pipeline (layout + per-region recognition).
+pub const REGION_PROMPT_VERSION: &str = "paddle-region-v1";
+/// Tokens allowed for one recognised region: a text block is a paragraph, a table needs more,
+/// a formula is a line or two.
+pub const REGION_MAX_TOKENS: [(&str, u32); 3] = [
+    ("OCR:", 1024),
+    ("Table Recognition:", 4096),
+    ("Formula Recognition:", 1024),
+];
 /// Boxes kept in a stored locator.
 pub const MAX_LOCATOR_BOXES: usize = 300;
 /// Characters of element text kept per stored box.
@@ -89,6 +98,134 @@ pub fn response_content(resp: &Value) -> Result<&str> {
         .ok_or_else(|| parse_err("response has no choices[0].message.content"))
 }
 
+/// The recognition prompt for one PP-DocLayoutV4 class: `None` means the region is kept as a
+/// figure and never sent to the recogniser (chart / seal recognition is off, as upstream).
+pub fn prompt_for(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "text" | "vertical_text" | "abstract" | "content" | "reference" | "reference_content"
+        | "table_of_contents" | "algorithm" | "aside_text" | "number" | "formula_number"
+        | "footnote" | "vision_footnote" | "header" | "footer" | "doc_title"
+        | "paragraph_title" | "figure_title" => "OCR:",
+        "table" => "Table Recognition:",
+        "display_formula" | "inline_formula" => "Formula Recognition:",
+        "image" | "chart" | "header_image" | "footer_image" | "seal" => return None,
+        _ => return None,
+    })
+}
+
+/// Our stored category for one PP-DocLayoutV4 class (the 13 categories the prompt used).
+pub fn category_for(label: &str) -> &'static str {
+    match label {
+        "doc_title" | "paragraph_title" => "title",
+        "table" => "table",
+        "display_formula" | "inline_formula" => "formula",
+        "figure_title" => "figure_caption",
+        "footnote" | "vision_footnote" => "page_footnote",
+        "header" => "header",
+        "footer" => "footer",
+        "image" | "chart" | "header_image" | "footer_image" | "seal" => "figure",
+        _ => "text",
+    }
+}
+
+/// The recognition token budget for a prompt.
+pub fn max_tokens_for(prompt: &str) -> u32 {
+    REGION_MAX_TOKENS
+        .iter()
+        .find(|(p, _)| *p == prompt)
+        .map_or(1024, |(_, n)| *n)
+}
+
+/// One recognised region before assembly: the layout box in page pixels, its class, its text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionOutput {
+    pub bbox_px: [i64; 4],
+    pub label: &'static str,
+    pub text: String,
+}
+
+/// Request body for one region crop (pure).
+pub fn region_request_body(jpeg: &[u8], prompt: &str, max_tokens: u32) -> Value {
+    json!({
+        "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg))}},
+            {"type": "text", "text": prompt}
+        ]}],
+        "temperature": 0,
+        "top_p": 1,
+        "max_tokens": max_tokens,
+        "chat_template_kwargs": {"enable_thinking": false}
+    })
+}
+
+/// Strip a whole-output code fence (```` ```html ```` / ```` ``` ````), the prompt echo the model
+/// sometimes repeats, and surrounding whitespace.
+pub fn clean_region_output(prompt: &str, out: &str) -> String {
+    let mut s = out.trim();
+    if let Some(rest) = s.strip_prefix("```") {
+        s = rest.split_once('\n').map_or("", |(_, body)| body);
+    }
+    s = s.trim().strip_suffix("```").unwrap_or(s).trim();
+    if let Some(rest) = s.strip_prefix(prompt) {
+        s = rest.trim();
+    }
+    s.to_string()
+}
+
+fn has_table_html(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.contains("<table") || l.contains("<tr")
+}
+
+/// Assemble recognised regions (already in reading order) into the stored contract. Boxes become
+/// 0-1000 of the page. A table prompt that came back without table HTML is stored as `text`
+/// (a recogniser failure, not a table), and is logged.
+pub fn assemble(
+    regions: &[RegionOutput],
+    page_w: u32,
+    page_h: u32,
+    prompt_version: &str,
+) -> Parsed {
+    let norm = |v: i64, span: u32| -> f32 {
+        if span == 0 {
+            return 0.0;
+        }
+        ((v as f64 / span as f64) * 1000.0).clamp(0.0, 1000.0) as f32
+    };
+    let mut elements = Vec::with_capacity(regions.len());
+    for r in regions {
+        let mut category = category_for(r.label).to_string();
+        let mut text = r.text.trim().to_string();
+        if category == "table" && !has_table_html(&text) {
+            eprintln!(
+                "winseek: parser: table region {:?} came back without table HTML; stored as text",
+                r.bbox_px
+            );
+            category = "text".into();
+        }
+        if category == "figure" {
+            text.clear(); // figures carry no text, as before
+        }
+        let [x1, y1, x2, y2] = r.bbox_px;
+        let (x1, x2) = (x1.min(x2), x1.max(x2));
+        let (y1, y2) = (y1.min(y2), y1.max(y2));
+        elements.push(Element {
+            bbox: Some([
+                norm(x1, page_w),
+                norm(y1, page_h),
+                norm(x2, page_w),
+                norm(y2, page_h),
+            ]),
+            category,
+            text,
+        });
+    }
+    Parsed {
+        elements,
+        prompt_version: prompt_version.to_string(),
+    }
+}
+
 pub struct ParseClient {
     base_url: String,
     api_key: String,
@@ -126,6 +263,59 @@ impl ParseClient {
             elements,
             prompt_version: PARSE_PROMPT_VERSION.to_string(),
         })
+    }
+
+    /// Run one region prompt over one crop.
+    pub fn recognize_region(&self, jpeg: &[u8], prompt: &str, max_tokens: u32) -> Result<String> {
+        let resp = self
+            .agent
+            .post(&format!("{}/v1/chat/completions", self.base_url))
+            .set("Authorization", &format!("Bearer {}", self.api_key))
+            .set("Content-Type", "application/json")
+            .send_string(&region_request_body(jpeg, prompt, max_tokens).to_string())
+            .map_err(|e| Error::Http(e.to_string()))?;
+        let mut text = String::new();
+        resp.into_reader().read_to_string(&mut text)?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| parse_err(format!("bad json: {e}")))?;
+        Ok(clean_region_output(prompt, response_content(&v)?))
+    }
+
+    /// Recognise several crops at once across `slots` workers (the server's `-np` slots), keeping
+    /// the result order. A failed or panicking crop is that crop's error; the rest still return.
+    pub fn recognize_regions(&self, jobs: &[(&[u8], &str)], slots: usize) -> Vec<Result<String>> {
+        let workers = jobs.len().min(slots.max(1));
+        let next = AtomicUsize::new(0);
+        let results: Mutex<Vec<Option<Result<String>>>> =
+            Mutex::new((0..jobs.len()).map(|_| None).collect());
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= jobs.len() {
+                        break;
+                    }
+                    let (jpeg, prompt) = jobs[i];
+                    let r = match catch_unwind(AssertUnwindSafe(|| {
+                        self.recognize_region(jpeg, prompt, max_tokens_for(prompt))
+                    })) {
+                        Ok(r) => r,
+                        Err(p) => Err(parse_err(format!(
+                            "region {} call panicked: {}",
+                            i + 1,
+                            panic_text(&p)
+                        ))),
+                    };
+                    results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
+                });
+            }
+        });
+        results
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(|| Err(parse_err("region was never picked up"))))
+            .collect()
     }
 
     /// Several page images at once: one request each, sent in parallel so the server decodes
@@ -471,6 +661,149 @@ mod tests {
       {"bbox":[100,130,900,180],"category":"text","text":"Billed by Winseek."},
       {"bbox":[10,10,20,20],"category":"figure","text":""}
     ]"##;
+
+    #[test]
+    fn every_layout_label_has_a_prompt_and_category() {
+        const LABELS: [&str; 25] = [
+            "abstract",
+            "algorithm",
+            "aside_text",
+            "chart",
+            "content",
+            "display_formula",
+            "doc_title",
+            "figure_title",
+            "footer",
+            "footer_image",
+            "footnote",
+            "formula_number",
+            "header",
+            "header_image",
+            "image",
+            "inline_formula",
+            "number",
+            "paragraph_title",
+            "reference",
+            "reference_content",
+            "seal",
+            "table",
+            "text",
+            "vertical_text",
+            "vision_footnote",
+        ];
+        let figures = ["image", "chart", "header_image", "footer_image", "seal"];
+        for label in LABELS {
+            let cat = category_for(label);
+            assert!(
+                [
+                    "title",
+                    "text",
+                    "figure",
+                    "table",
+                    "formula",
+                    "figure_caption",
+                    "page_footnote",
+                    "header",
+                    "footer"
+                ]
+                .contains(&cat),
+                "{label} -> {cat}"
+            );
+            match prompt_for(label) {
+                None => assert!(figures.contains(&label), "{label} has no call"),
+                Some(p) => {
+                    assert!(
+                        REGION_MAX_TOKENS.iter().any(|(q, _)| *q == p),
+                        "{label} -> {p}"
+                    );
+                    assert!(max_tokens_for(p) >= 1024);
+                }
+            }
+        }
+        assert_eq!(prompt_for("no_such_label"), None);
+        assert_eq!(category_for("no_such_label"), "text");
+        assert_eq!(category_for("table"), "table");
+        assert_eq!(category_for("image"), "figure");
+    }
+
+    #[test]
+    fn region_output_is_cleaned() {
+        assert_eq!(clean_region_output("OCR:", "  hello\n"), "hello");
+        assert_eq!(clean_region_output("OCR:", "OCR: hello"), "hello");
+        assert_eq!(
+            clean_region_output(
+                "Table Recognition:",
+                "```html\n<table><tr><td>a</td></tr></table>\n```"
+            ),
+            "<table><tr><td>a</td></tr></table>"
+        );
+        assert_eq!(clean_region_output("OCR:", "```\nplain\n```"), "plain");
+        assert_eq!(clean_region_output("Formula Recognition:", "x^2"), "x^2");
+    }
+
+    #[test]
+    fn assemble_normalises_boxes_and_guards_tables() {
+        let regions = vec![
+            RegionOutput {
+                bbox_px: [100, 200, 500, 600],
+                label: "text",
+                text: " hello ".into(),
+            },
+            RegionOutput {
+                bbox_px: [0, 0, 1000, 2000],
+                label: "table",
+                text: "<table><tr><td>a</td></tr></table>".into(),
+            },
+            RegionOutput {
+                bbox_px: [600, 100, 500, 50], // reversed: normalised to x1<=x2, y1<=y2
+                label: "table",
+                text: "not a table".into(),
+            },
+            RegionOutput {
+                bbox_px: [10, 10, 20, 20],
+                label: "image",
+                text: "ignored".into(),
+            },
+        ];
+        let p = assemble(&regions, 1000, 2000, "paddle-region-v1");
+        assert_eq!(p.prompt_version, "paddle-region-v1");
+        assert_eq!(p.elements.len(), 4);
+        assert_eq!(p.elements[0].text, "hello");
+        assert_eq!(p.elements[0].bbox, Some([100.0, 100.0, 500.0, 300.0]));
+        assert_eq!(p.elements[1].category, "table");
+        // [600,100,500,50] -> x 500..600, y 50..100 -> 500..600 / 25..50
+        assert_eq!(p.elements[2].category, "text");
+        assert_eq!(p.elements[2].bbox, Some([500.0, 25.0, 600.0, 50.0]));
+        assert_eq!(p.elements[3].category, "figure");
+        assert_eq!(p.elements[3].text, "");
+        // a zero-size page never panics or divides by zero
+        let p = assemble(&regions[..1], 0, 0, "v");
+        assert_eq!(p.elements[0].bbox, Some([0.0; 4]));
+    }
+
+    #[test]
+    fn region_request_body_shape() {
+        let b = region_request_body(&[0xff, 0xd8, 0xff], "OCR:", 1024);
+        assert_eq!(
+            b["messages"][0]["content"][0]["image_url"]["url"],
+            "data:image/jpeg;base64,/9j/"
+        );
+        assert_eq!(b["messages"][0]["content"][1]["text"], "OCR:");
+        assert_eq!(
+            (b["temperature"].clone(), b["max_tokens"].clone()),
+            (json!(0), json!(1024))
+        );
+        assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": false}));
+    }
+
+    #[test]
+    fn region_batch_survives_a_dead_server() {
+        let c = ParseClient::new("http://127.0.0.1:1", "k");
+        let jobs: Vec<(&[u8], &str)> = (0..5).map(|_| (&b"x"[..], "OCR:")).collect();
+        let out = c.recognize_regions(&jobs, 2);
+        assert_eq!(out.len(), 5);
+        assert!(out.iter().all(|r| r.is_err()));
+    }
 
     #[test]
     fn prompt_is_pinned() {

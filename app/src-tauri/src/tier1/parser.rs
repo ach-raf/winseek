@@ -1,5 +1,10 @@
-//! The document parser behind Tier 1 (Infinity-Parser2): a trait, plus the real implementation that
-//! runs one `llama-server` (`Role::Parser`) on demand.
+//! The document parser behind Tier 1: a trait, plus the real implementation that runs one
+//! `llama-server` (`Role::Parser`) on demand.
+//!
+//! Two engines live here while the PaddleOCR-VL-1.8 replacement is gated: the old
+//! Infinity-Parser2 one-shot `doc2json` request, and the two-stage pipeline (PP-DocLayoutV4
+//! layout on ONNX Runtime, then one recogniser call per region). The manifest decides: an entry
+//! with a `layout` file runs the two-stage path, otherwise the old request runs.
 //!
 //! The server is spawned on the first page, shares the GPU with the embedding index server through
 //! [`GpuPhase`] (outside the Fast profile the two are never loaded together), is unloaded after 2
@@ -10,8 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use winseek_llama::install::resolve_exe;
+use winseek_layout::Session as LayoutSession;
+use winseek_llama::install::{resolve_exe, resolve_onnxruntime};
 use winseek_llama::manifest::{ModelEntry, ModelRole};
+use winseek_llama::parse::{
+    assemble, max_tokens_for, prompt_for, RegionOutput, REGION_PROMPT_VERSION,
+};
+use winseek_llama::prep::{crop_rgb, decode_rgb, encode_jpeg, JPEG_QUALITY};
 use winseek_llama::{
     detect_backend, fallback_chain, fallback_order, Backend, IdleReaper, LlamaServer, Manifest,
     ModelProfile, ParseClient, Parsed, Profile, Role, SpawnConfig,
@@ -24,6 +34,10 @@ pub const MODEL_ID: &str = "infinity-parser2-flash";
 pub const IDLE_UNLOAD: Duration = Duration::from_secs(120);
 /// A cold start loads about 1.3 GB of weights: give the server this long to become healthy.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(180);
+/// Layout score threshold (the crate's default, and PaddleOCR's).
+const LAYOUT_CONF: f32 = 0.5;
+/// Regions smaller than this in either direction are not recognised (layout noise).
+const MIN_REGION_PX: i64 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -116,10 +130,22 @@ pub fn model_paths(manifest: &Manifest, models_dir: &Path) -> Option<(PathBuf, P
     Some((file(ModelRole::Model)?, file(ModelRole::Mmproj)?))
 }
 
+/// The layout model of the default parser entry, when the manifest has one (two-stage engine).
+pub fn layout_path(manifest: &Manifest, models_dir: &Path) -> Option<PathBuf> {
+    let entry = manifest.model(MODEL_ID, ModelProfile::Default)?;
+    entry
+        .files
+        .iter()
+        .find(|f| f.role == ModelRole::Layout)
+        .map(|f| models_dir.join(f.file_name()))
+}
+
 struct Running {
     // Field order: the client is dropped before the server process is killed.
     client: ParseClient,
     server: LlamaServer,
+    /// The two-stage engine's layout session; `None` on the old one-shot engine.
+    layout: Option<LayoutSession>,
 }
 
 pub struct LlamaParser {
@@ -159,8 +185,22 @@ impl LlamaParser {
     }
 
     fn files_present(&self) -> bool {
-        match model_paths(&self.manifest, &models_dir(&self.root)) {
-            Some((m, p)) => m.is_file() && p.is_file(),
+        let dir = models_dir(&self.root);
+        match model_paths(&self.manifest, &dir) {
+            Some((m, p)) => {
+                if !(m.is_file() && p.is_file()) {
+                    return false;
+                }
+                // A manifest entry with a layout file is the two-stage engine: it also needs the
+                // ONNX layout model and the ONNX Runtime DLLs.
+                match layout_path(&self.manifest, &dir) {
+                    Some(layout) => {
+                        layout.is_file()
+                            && resolve_onnxruntime(&self.root, &self.manifest).is_some()
+                    }
+                    None => true,
+                }
+            }
             None => false,
         }
     }
@@ -199,9 +239,26 @@ impl LlamaParser {
             winseek_llama::server::parser_slots(self.profile),
             self.profile.as_str()
         );
+        let layout = match layout_path(&self.manifest, &models_dir(&self.root)) {
+            Some(onnx) => {
+                let ort = resolve_onnxruntime(&self.root, &self.manifest)
+                    .ok_or_else(|| ParseError::Other("ONNX Runtime is not installed".into()))?;
+                // Low keeps every model off the GPU; the layout stage follows the profile.
+                let session = LayoutSession::new(&onnx, &ort, self.profile != Profile::Low)
+                    .map_err(|e| ParseError::Other(format!("layout model: {e}")))?;
+                eprintln!(
+                    "winseek: parser: layout stage on {} ({})",
+                    session.device().as_str(),
+                    onnx.file_name().unwrap_or_default().to_string_lossy()
+                );
+                Some(session)
+            }
+            None => None,
+        };
         Ok(Running {
             client: ParseClient::new(&server.base_url(), server.api_key()),
             server,
+            layout,
         })
     }
 
@@ -241,13 +298,18 @@ impl Parser for LlamaParser {
         }
         self.ensure()?;
         self.reaper.touch();
-        let r = self
-            .running
-            .as_ref()
-            .expect("started")
-            .client
-            .parse_image_jpeg(jpeg)
-            .map_err(classify);
+        let r = {
+            let run = self.running.as_mut().expect("started");
+            match run.layout.as_mut() {
+                Some(layout) => parse_region_page(
+                    layout,
+                    &run.client,
+                    jpeg,
+                    winseek_llama::server::parser_slots(self.profile) as usize,
+                ),
+                None => run.client.parse_image_jpeg(jpeg).map_err(classify),
+            }
+        };
         self.reaper.touch(); // a 2.5 s page must not count as idle time
         r
     }
@@ -263,6 +325,12 @@ impl Parser for LlamaParser {
                 .collect();
         }
         self.reaper.touch();
+        let two_stage = self.running.as_ref().is_some_and(|r| r.layout.is_some());
+        if two_stage {
+            // One page at a time: the region calls already fill the server's slots, and pages
+            // would only queue behind each other.
+            return jpegs.iter().map(|j| self.parse(j)).collect();
+        }
         let out = self
             .running
             .as_ref()
@@ -312,10 +380,109 @@ impl Parser for LlamaParser {
     }
 }
 
+/// One page through the two-stage engine: decode once, layout, crop every region that has a
+/// recognition prompt, recognise the crops across the server's slots, assemble a [`Parsed`].
+/// A region that fails twice fails the page (`ParseError::Output`), so the parse pass retries it
+/// with the existing in-place retry; figures get no call at all.
+fn parse_region_page(
+    layout: &mut LayoutSession,
+    client: &ParseClient,
+    jpeg: &[u8],
+    slots: usize,
+) -> Result<Parsed, ParseError> {
+    let page = decode_rgb(jpeg).map_err(ParseError::Other)?;
+    let (w, h) = page.dimensions();
+    let dets = layout
+        .detect(&page, LAYOUT_CONF)
+        .map_err(|e| ParseError::Other(format!("layout: {e}")))?;
+    let mut regions: Vec<RegionOutput> = Vec::with_capacity(dets.len());
+    // For each region that gets a call: its index in `regions`, its prompt, and its JPEG.
+    let mut call_index: Vec<usize> = Vec::new();
+    let mut prompts: Vec<&'static str> = Vec::new();
+    let mut crops: Vec<Vec<u8>> = Vec::new();
+    for d in &dets {
+        let label = d.class_name;
+        let Some(prompt) = prompt_for(label) else {
+            regions.push(RegionOutput {
+                bbox_px: d.bbox,
+                label,
+                text: String::new(),
+            });
+            continue;
+        };
+        let [x1, y1, x2, y2] = d.bbox;
+        if (x2 - x1) < MIN_REGION_PX || (y2 - y1) < MIN_REGION_PX {
+            eprintln!("winseek: parser: skipping tiny {label} region {:?}", d.bbox);
+            regions.push(RegionOutput {
+                bbox_px: d.bbox,
+                label,
+                text: String::new(),
+            });
+            continue;
+        }
+        let crop = crop_rgb(&page, d.bbox);
+        let encoded = encode_jpeg(&crop, JPEG_QUALITY).map_err(ParseError::Other)?;
+        call_index.push(regions.len());
+        prompts.push(prompt);
+        crops.push(encoded);
+        regions.push(RegionOutput {
+            bbox_px: d.bbox,
+            label,
+            text: String::new(),
+        });
+    }
+    let jobs: Vec<(&[u8], &str)> = crops
+        .iter()
+        .zip(prompts.iter())
+        .map(|(c, p)| (c.as_slice(), *p))
+        .collect();
+    let results = client.recognize_regions(&jobs, slots);
+    let mut failed: Vec<usize> = Vec::new();
+    for (k, r) in results.into_iter().enumerate() {
+        match r {
+            Ok(text) => regions[call_index[k]].text = text,
+            Err(e) => {
+                eprintln!(
+                    "winseek: parser: region {} of {} ({} {:?}) failed: {e}",
+                    k + 1,
+                    jobs.len(),
+                    prompts[k],
+                    regions[call_index[k]].bbox_px
+                );
+                failed.push(k);
+            }
+        }
+    }
+    // One retry per failed region; a second failure fails the page.
+    for k in failed {
+        match client.recognize_region(&crops[k], prompts[k], max_tokens_for(prompts[k])) {
+            Ok(text) => regions[call_index[k]].text = text,
+            Err(e) => {
+                return Err(ParseError::Output(format!(
+                    "region recognition failed twice ({}): {e}",
+                    prompts[k]
+                )))
+            }
+        }
+    }
+    let empty = regions
+        .iter()
+        .filter(|r| prompt_for(r.label).is_some() && r.text.trim().is_empty())
+        .count();
+    if empty > 0 {
+        eprintln!(
+            "winseek: parser: {} empty region(s) on a {w}x{h} page ({} region(s), {} calls)",
+            empty,
+            regions.len(),
+            jobs.len()
+        );
+    }
+    Ok(assemble(&regions, w, h, REGION_PROMPT_VERSION))
+}
+
 /// Parser stand-in for tests that do not touch parsing: never present.
 #[cfg(test)]
 pub struct NoParser;
-
 #[cfg(test)]
 impl Parser for NoParser {
     fn present(&self) -> bool {

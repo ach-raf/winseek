@@ -230,6 +230,33 @@ pub fn prepare_jpeg_long(bytes: &[u8], long_side: u32) -> Result<Vec<u8>, String
     Ok(out)
 }
 
+/// Decode an image (the prepared page JPEG) to RGB, alpha flattened onto white.
+pub fn decode_rgb(bytes: &[u8]) -> Result<RgbImage, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("decode: {e}"))?;
+    Ok(to_rgb_on_white(&img))
+}
+
+/// The part of `img` inside `bbox` (`[x1, y1, x2, y2]` in pixels), clamped to the image. A box
+/// with no area gives a 1x1 image (the caller decides whether to recognise it).
+pub fn crop_rgb(img: &RgbImage, bbox: [i64; 4]) -> RgbImage {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let x1 = bbox[0].min(bbox[2]).clamp(0, w);
+    let y1 = bbox[1].min(bbox[3]).clamp(0, h);
+    let x2 = bbox[0].max(bbox[2]).clamp(0, w);
+    let y2 = bbox[1].max(bbox[3]).clamp(0, h);
+    let (cw, ch) = ((x2 - x1).max(1) as u32, (y2 - y1).max(1) as u32);
+    image::imageops::crop_imm(img, x1 as u32, y1 as u32, cw, ch).to_image()
+}
+
+/// Encode an RGB crop as JPEG at `quality`.
+pub fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut out), quality)
+        .encode_image(img)
+        .map_err(|e| format!("encode: {e}"))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +389,26 @@ mod tests {
         let small =
             image::load_from_memory(&prepare_jpeg_long(&png(600, 300, 2), 1024).unwrap()).unwrap();
         assert_eq!(small.dimensions(), (600, 300), "never upscale");
+    }
+
+    #[test]
+    fn rgb_decode_crop_and_encode() {
+        // a prepared page decodes to RGB with the same dimensions
+        let jpeg = prepare_jpeg(&png(300, 200, 4)).unwrap();
+        let page = decode_rgb(&jpeg).unwrap();
+        assert_eq!(page.dimensions(), (300, 200));
+        // a crop is clamped to the image; a degenerate box gives 1x1
+        let c = crop_rgb(&page, [10, 20, 40, 60]);
+        assert_eq!(c.dimensions(), (30, 40));
+        let c = crop_rgb(&page, [-5, -5, 9999, 9999]);
+        assert_eq!(c.dimensions(), (300, 200));
+        let c = crop_rgb(&page, [50, 50, 50, 50]);
+        assert_eq!(c.dimensions(), (1, 1));
+        // the crop re-encodes to a JPEG that decodes back
+        let out = encode_jpeg(&c, 90).unwrap();
+        assert_eq!(&out[..3], &[0xff, 0xd8, 0xff]);
+        assert!(image::load_from_memory(&out).is_ok());
+        assert!(decode_rgb(b"not a picture").is_err());
     }
 
     #[test]
