@@ -483,6 +483,10 @@ pub const SETTING_PARSE_ROUTE_CURSOR: &str = "parse_route_cursor";
 /// Settings key: set once queue entries queued under an older routing gate have been re-checked
 /// against the current one (`parse_pass::reeval_stale`).
 pub const SETTING_PARSE_GATE_REEVAL: &str = "parse_gate_reeval_v1";
+/// Settings key: the parser engine that produced the indexed page text. While it differs from the
+/// running engine, pages already parsed are re-queued once ([`Store::requeue_parsed_pages`]) so
+/// the new engine's output replaces the old one.
+pub const SETTING_PARSE_ENGINE: &str = "parse_engine";
 /// Settings key: marks that text vectors are embedded with the titled document form
 /// (`title: {file name} | text: {body}`). While it is missing, existing text vectors use the
 /// untitled scheme and are re-queued once via [`Store::reset_text_vectors`].
@@ -2300,6 +2304,34 @@ impl Store {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    /// Pages parsed by the previous engine go back to the queue, once: every `done` row becomes
+    /// pending with its attempt counter reset. The run baseline is re-taken so the status page
+    /// reports this re-parse as the current run. Returns how many pages were re-queued.
+    pub fn requeue_parsed_pages(&mut self) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE parse_queue SET state = ?1, attempts = 0, error = NULL WHERE state = ?2",
+            params![STATE_PENDING, STATE_DONE],
+        )?;
+        if n > 0 {
+            let (done, failed, skipped) =
+                counts_by_state(&tx, [STATE_DONE, STATE_FAILED, STATE_SKIPPED]);
+            tx.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES (?1, ?2)",
+                params![
+                    SETTING_PARSE_RUN_BASE,
+                    serde_json::json!({ "done": done, "failed": failed, "skipped": skipped, "started": unix_now() }).to_string()
+                ],
+            )?;
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [SETTING_PARSE_RUN_ENDED],
+            )?;
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Up to `limit` queued items, newest file first. Items whose content no live file has any more
@@ -5021,6 +5053,38 @@ mod tests {
         let s = Store::reset(&p, &meta()).unwrap();
         assert_eq!(s.parse_counts().unwrap(), ParseCounts::default());
         assert_eq!(s.get_setting(SETTING_PARSE_ROUTE_CURSOR).unwrap(), None);
+    }
+
+    #[test]
+    fn requeue_parsed_pages_goes_back_to_pending_once() {
+        let mut s = Store::open_in_memory(&meta()).unwrap();
+        let a = add(&mut s, 1, r"C:\p\a.jpg", 1);
+        s.complete(a, "ha", &[cv(0, [1., 0., 0., 0.])], &[])
+            .unwrap();
+        s.queue_parse("ha", 0, "doc_image").unwrap();
+        s.finish_parse(
+            "ha",
+            0,
+            &ParseResult {
+                chunks: vec![],
+                locator: "{}".into(),
+            },
+        )
+        .unwrap();
+        s.queue_parse("hb", 1, "scanned_pdf").unwrap();
+        s.skip_parse("hb", 1, "empty").unwrap();
+        assert_eq!(s.requeue_parsed_pages().unwrap(), 1);
+        let c = s.parse_counts().unwrap();
+        assert_eq!((c.queued, c.done, c.skipped), (1, 0, 1));
+        let job = &s.next_parse(10).unwrap()[0];
+        assert_eq!((job.hash.as_str(), job.attempts), ("ha", 0));
+        let run = s.parse_run().unwrap().unwrap();
+        assert_eq!(
+            (run.done, run.failed, run.skipped, run.left),
+            (0, 0, 0, 1),
+            "the re-parse is the current run"
+        );
+        assert_eq!(s.requeue_parsed_pages().unwrap(), 0, "once");
     }
 
     #[test]
