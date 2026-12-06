@@ -1,8 +1,9 @@
 {
   "version": 1,
   "packs": [
-    {"lang":"ar","name":"Arabic","license":"Arabic WordNet · CC BY-SA 3.0","file":"dict-ar.db","bytes":1122304,"sha256":"a5d3d9e1d79659b3ce04267d2c0767d00dcbc0e8cfe56aa049f185d008c66240"},
-    {"lang":"es","name":"Spanish","license":"Spanish (MCR) · CC BY 3.0","file":"dict-es.db","bytes":1548288,"sha256":"d9ff82b2789ef2137184f2b3645b0fa9ccaa0afbc128e6b62149528b459f9e01"},
-    {"lang":"it","name":"Italian","license":"MultiWordNet · CC BY 3.0","file":"dict-it.db","bytes":1671168,"sha256":"ae726472d7308bf2420048b61a102b0ce5e6ac1cc7f69e78a4e468428f92da4a"}
+    {"lang":"ar","name":"Arabic","license":"Arabic WordNet · CC BY-SA 3.0","file":"dict-ar.db","bytes":1122304,"sha256":"b5275be10ed85d922bec9149a4d03d3655f64c20b4b1ba025ecead11482f22cc"},
+    {"lang":"es","name":"Spanish","license":"Spanish (MCR) · CC BY 3.0","file":"dict-es.db","bytes":1548288,"sha256":"ea670c209e246179a996df85828ba30cd8ac859fb59f60bb06813241f96b7a46"},
+    {"lang":"fr","name":"French","license":"WOLF · CeCILL-C","file":"dict-fr.db","bytes":2629632,"sha256":"fcd8b49c5c85b6aedca7ee5a175f0bd2b872a2ec5204e5bf7e4bd70cb002e2a0"},
+    {"lang":"it","name":"Italian","license":"MultiWordNet · CC BY 3.0","file":"dict-it.db","bytes":1671168,"sha256":"ca60eba6ea7ae29ab6f6b76f32474ee43f9385695085c7c173577383f16bc96f"}
   ]
 }

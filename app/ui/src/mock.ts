@@ -808,6 +808,7 @@ function animeMeaning(q: string): SemanticHit[] {
 const mockPacks = [
   { lang: "ar", name: "Arabic", license: "Arabic WordNet · CC BY-SA 3.0", download_bytes: 1_122_304, installed: false, local_bytes: 0, lemmas: 0 },
   { lang: "es", name: "Spanish", license: "Spanish (MCR) · CC BY 3.0", download_bytes: 1_548_288, installed: false, local_bytes: 0, lemmas: 0 },
+  { lang: "fr", name: "French", license: "WOLF · CeCILL-C", download_bytes: 2_605_056, installed: false, local_bytes: 0, lemmas: 0 },
   { lang: "it", name: "Italian", license: "MultiWordNet · CC BY 3.0", download_bytes: 1_671_168, installed: false, local_bytes: 0, lemmas: 0 },
 ];
 
@@ -1413,7 +1414,7 @@ export const mockBackend: Backend = {
         word, matched: "bank", ipa: "bæŋk", total: 6,
         senses: [
           { pos: "n", gloss: "a financial institution that accepts deposits and channels the money into lending activities", examples: ["he cashed a check at the bank"], synonyms: ["depository financial institution", "banking concern"],
-            translations: [{ lang: "es", name: "Spanish", lemma: "banco" }, { lang: "it", name: "Italian", lemma: "banca" }, { lang: "ar", name: "Arabic", lemma: "مصرف" }] },
+            translations: [{ lang: "es", name: "Spanish", lemma: "banco" }, { lang: "fr", name: "French", lemma: "banque" }, { lang: "it", name: "Italian", lemma: "banca" }, { lang: "ar", name: "Arabic", lemma: "مصرف" }] },
           { pos: "n", gloss: "sloping land (especially the slope beside a body of water)", examples: [], synonyms: ["cant", "camber"], translations: [{ lang: "es", name: "Spanish", lemma: "orilla" }] },
           { pos: "v", gloss: "tip laterally", examples: ["the pilot had to bank the aircraft"], synonyms: [], translations: [] },
         ],

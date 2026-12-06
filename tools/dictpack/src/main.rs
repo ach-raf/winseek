@@ -124,7 +124,18 @@ fn run(src: &Path, en: &Path, packs: &Path, langs: &[String]) -> Result<(), Stri
             .map(|(synset, _, lemma)| (synset.clone(), lemma.clone()))
             .collect();
         let file = packs.join(format!("dict-{tag}.db"));
-        let bytes = write_lang(&file, tag, &rows)?;
+        // The license text travels inside the pack: WOLF's CeCILL-C must accompany the data.
+        // Read as bytes: the WOLF licence is ISO-8859-1, not UTF-8.
+        let license_path = src.join(format!("omw-{lang}")).join("LICENSE");
+        let license_text = match std::fs::read(&license_path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                eprintln!("warning: could not read {} ({e})", license_path.display());
+                String::new()
+            }
+        };
+        let bytes = write_lang(&file, tag, &rows, &license_text)?;
         step(&format!(
             "dict-{tag}.db: {} lemmas, {:.1} MB",
             rows.len(),
@@ -246,7 +257,12 @@ fn write_en(
 
 /// A translation pack: English synset key -> lemma in one language. Small on purpose:
 /// the user downloads these from Settings.
-fn write_lang(path: &Path, tag: &str, rows: &[(String, String)]) -> Result<u64, String> {
+fn write_lang(
+    path: &Path,
+    tag: &str,
+    rows: &[(String, String)],
+    license_text: &str,
+) -> Result<u64, String> {
     if path.exists() {
         std::fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display()))?;
     }
@@ -285,6 +301,7 @@ fn write_lang(path: &Path, tag: &str, rows: &[(String, String)]) -> Result<u64, 
                 "Open Multilingual WordNet 1.4".to_string(),
             ),
             ("lemmas".to_string(), rows.len().to_string()),
+            ("license_text".to_string(), license_text.to_string()),
         ];
         for (k, v) in fields {
             st.execute(params![k, v]).map_err(|e| e.to_string())?;
@@ -719,10 +736,10 @@ fn write_notice(dir: &Path, langs: &[String]) -> Result<(), String> {
          Translations: Open Multilingual WordNet 1.4, language packs: {}\n\
            Arabic WordNet: Creative Commons Attribution-ShareAlike 3.0\n\
            Spanish (MCR) and Italian (MultiWordNet): Creative Commons Attribution 3.0\n\
+           French (WOLF): CeCILL-C — the full text is stored in dict-fr.db's `license_text`\n\
            Attribution: https://omwn.org/ and the citations in each pack's README.\n\
-           The combined translation data in this file is distributed under\n\
-           Creative Commons Attribution-ShareAlike 3.0.\n\n\
-         This file is data, not code: it is distributed under the licenses above while the\n\
+           Each dict-<lang>.db carries its own license in its `meta` table.\n\n\
+         This data is not code: the packs keep the licenses above while the\n\
          winseek application itself remains MIT-licensed.\n",
         langs.join(", ")
     );
