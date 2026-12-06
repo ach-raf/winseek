@@ -13,6 +13,7 @@ import { loadTheme, watchSystemTheme } from "./theme";
 import { applyThemeChoice } from "./themeChoice";
 import { applyOpacity, loadOpacity } from "./transparency";
 import { loadBackend, inTauri } from "./api";
+import { installExternalLinks } from "./externalLinks";
 import { thumbStream } from "./thumbStream";
 import "@fontsource-variable/figtree";
 import "@fontsource/ibm-plex-mono/400.css";
@@ -57,6 +58,10 @@ window.addEventListener("storage", (e) => {
 watchSystemTheme(() => { if (loadTheme() === "system") applyThemeChoice("system"); });
 
 loadBackend().then((backend) => {
+  // A link inside previewed content opens in the default browser; the webview never leaves the app.
+  installExternalLinks((url) =>
+    void backend.openExternal(url).catch((e) => console.info("[links] could not open", url, e)),
+  );
   // The picture stream opens with the window: list rows and tiles draw from it from the first frame.
   thumbStream.attach(backend);
   // One client per window: the popup and the library window are separate JS contexts.

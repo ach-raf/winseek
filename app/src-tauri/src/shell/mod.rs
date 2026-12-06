@@ -12,14 +12,15 @@ pub mod thumbstream;
 
 use std::sync::mpsc;
 use tauri::{AppHandle, WebviewWindow};
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HRESULT, PCWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
-    IShellItem, SHCreateItemFromParsingName, SHObjectProperties, SHOP_FILEPATH,
+    IShellItem, SHCreateItemFromParsingName, SHObjectProperties, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHOP_FILEPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, SW_SHOWNORMAL, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 /// Per-thread COM STA init; uninitialises on drop only if this call initialised it.
@@ -43,6 +44,97 @@ impl Drop for ComGuard {
 
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// Hand a file/URI to the shell's default handler (`ShellExecuteExW`; `verb` "runas" elevates).
+/// The caller owns COM init for this thread (`ComGuard`). Launch items and external links share
+/// this one call — there is no second place that starts a shell target.
+pub(crate) fn shell_execute(file: &str, params: &str, verb: Option<&str>) -> Result<(), String> {
+    let file_w = wide(file);
+    let params_w = wide(params);
+    let verb_w = verb.map(wide);
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
+        lpFile: PCWSTR(file_w.as_ptr()),
+        lpParameters: if params.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(params_w.as_ptr())
+        },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: all pointed-to strings outlive the call (`*_w` bindings above).
+    match unsafe { ShellExecuteExW(&mut sei) } {
+        Ok(()) => Ok(()),
+        // The user answered No to the UAC prompt: not an error, and nothing launched.
+        Err(e) if e.code() == HRESULT(0x8007_04C7u32 as i32) => {
+            eprintln!("winseek: shell action cancelled by the user (UAC)");
+            Ok(())
+        }
+        Err(e) => Err(format!("start {file}: {e}")),
+    }
+}
+
+/// The schemes a link inside previewed content may hand to the shell: web and mail only.
+/// Anything else (`file:`, `javascript:`, relative paths) is refused, so a document can never
+/// pick an arbitrary local target for the app to launch.
+fn external_link(url: &str) -> Result<&str, String> {
+    let t = url.trim();
+    let lower = t.to_ascii_lowercase();
+    const SCHEMES: [&str; 3] = ["http://", "https://", "mailto:"];
+    match SCHEMES.iter().find(|s| lower.starts_with(*s)) {
+        Some(s) if t.len() > s.len() => Ok(t),
+        _ => Err(format!("not an external web link: {url}")),
+    }
+}
+
+/// Open a web or mail link from previewed content in the default browser. The webview itself
+/// never navigates away from the app (before this, a Markdown/Word link replaced the whole UI).
+#[tauri::command(async)]
+pub fn open_external(url: String) -> Result<(), String> {
+    let url = external_link(&url)?;
+    eprintln!("winseek: open external link {url}");
+    let _com = ComGuard::init();
+    shell_execute(url, "", None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::external_link;
+
+    #[test]
+    fn external_links_are_web_or_mail_only() {
+        assert_eq!(
+            external_link("https://example.com/a?b=1").unwrap(),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            external_link("  HTTP://EXAMPLE.COM  ").unwrap(),
+            "HTTP://EXAMPLE.COM"
+        );
+        assert_eq!(
+            external_link("mailto:someone@example.com").unwrap(),
+            "mailto:someone@example.com"
+        );
+        for bad in [
+            "",
+            "example.com",
+            "./notes.md",
+            "#heading",
+            "file:///C:/Windows/System32/calc.exe",
+            "javascript:alert(1)",
+            "https://",
+            "mailto:",
+            "ftp://example.com",
+        ] {
+            assert!(external_link(bad).is_err(), "{bad:?} must be refused");
+        }
+    }
 }
 
 pub(crate) fn shell_item(path: &str) -> Result<IShellItem, String> {

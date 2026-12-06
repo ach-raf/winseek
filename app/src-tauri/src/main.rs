@@ -92,6 +92,7 @@ fn main() {
             shell::show_context_menu,
             shell::show_properties,
             shell::start_drag,
+            shell::open_external,
             popup::move_popup,
             popup::minimize_popup,
             popup::open_popup,

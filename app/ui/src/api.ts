@@ -43,6 +43,7 @@ function tauriBackend(t: TauriGlobal): Backend {
     openAt: (path, at) => inv<Opened>("open_at_position", { path, page: at.page ?? null, seconds: at.seconds ?? null, line: at.line ?? null }),
     revealPath: (path) => inv("reveal_path", { path }),
     copyPath: (path) => inv("copy_path", { path }),
+    openExternal: (url) => inv("open_external", { url }),
     copyFiles: (paths) => inv("copy_files", { paths }),
     recycle: (paths) => inv("recycle", { paths }),
     restoreRecycled: (paths) => inv("restore_recycled", { paths }),

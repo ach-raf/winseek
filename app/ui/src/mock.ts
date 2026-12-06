@@ -872,6 +872,7 @@ export const mockBackend: Backend = {
   async appVersion() { return null; }, // the browser mock has no package info; Settings hides the row
   async recent(limit) { return [...DB].filter((e) => !e.dir).sort((a, b) => b.mtime - a.mtime).slice(0, limit).map(toHit); },
   async openPath(p) { console.info("[mock] open", p); },
+  async openExternal(url) { console.info("[mock] open external", url); },
   async openAt(p, at): Promise<Opened> { console.info("[mock] open at", p, at); return { app: null, positioned: false }; },
   async revealPath(p) { console.info("[mock] reveal", p); },
   async copyPath(p) { try { await navigator.clipboard.writeText(p); } catch { /* ignore */ } console.info("[mock] copy", p); },

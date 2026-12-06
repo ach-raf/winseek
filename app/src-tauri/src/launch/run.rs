@@ -4,14 +4,8 @@
 
 use std::process::Command;
 
-use windows::core::{HRESULT, PCWSTR};
-use windows::Win32::UI::Shell::{
-    ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
 use super::item::{LaunchItem, Target};
-use crate::shell::{wide, ComGuard};
+use crate::shell::{shell_execute, ComGuard};
 
 /// Launch (or open/run) one catalog item. `admin` uses the `runas` verb (Win32 targets only).
 pub fn run_item(item: &LaunchItem, admin: bool) -> Result<(), String> {
@@ -38,37 +32,6 @@ pub fn run_item(item: &LaunchItem, admin: bool) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("start {exe}: {e}")),
         Target::Cmd { name } => super::commands::run(&format!("cmd:{name}")),
-    }
-}
-
-fn shell_execute(file: &str, params: &str, verb: Option<&str>) -> Result<(), String> {
-    let file_w = wide(file);
-    let params_w = wide(params);
-    let verb_w = verb.map(wide);
-    let mut sei = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpVerb: verb_w
-            .as_ref()
-            .map_or(PCWSTR::null(), |v| PCWSTR(v.as_ptr())),
-        lpFile: PCWSTR(file_w.as_ptr()),
-        lpParameters: if params.is_empty() {
-            PCWSTR::null()
-        } else {
-            PCWSTR(params_w.as_ptr())
-        },
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    // SAFETY: all pointed-to strings outlive the call (`*_w` bindings above).
-    match unsafe { ShellExecuteExW(&mut sei) } {
-        Ok(()) => Ok(()),
-        // The user answered No to the UAC prompt: not an error, and nothing launched.
-        Err(e) if e.code() == HRESULT(0x8007_04C7u32 as i32) => {
-            eprintln!("winseek: launch cancelled by the user (UAC)");
-            Ok(())
-        }
-        Err(e) => Err(format!("start {file}: {e}")),
     }
 }
 

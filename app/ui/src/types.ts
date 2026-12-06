@@ -575,6 +575,9 @@ export interface Backend {
   driveSpace(letters: string[]): Promise<DriveSpace[]>;
   recent(limit: number): Promise<Hit[]>;
   openPath(path: string): Promise<void>;
+  /** Open a link from previewed content (Markdown, Word) in the default browser — never inside
+   *  the webview, which would navigate the app's own page away. */
+  openExternal(url: string): Promise<void>;
   /** Open at a PDF page, a media time (seconds) or a code line, in the default app when it can be steered
    *  (else VLC / mpv / MPC-HC / VS Code / Notepad++ when installed, else the plain open: `positioned` false). */
   openAt(path: string, at: { page?: number; seconds?: number; line?: number }): Promise<Opened>;
