@@ -913,10 +913,9 @@ fn note_disk_write(dir: &Path) {
 }
 
 fn thumb_key(path: &str, mtime_ns: u128, len: u64, size: u32) -> String {
-    use sha2::{Digest, Sha256};
-    let h =
-        Sha256::digest(format!("v1|{}|{mtime_ns}|{len}|{size}", path.to_lowercase()).as_bytes());
-    format!("{h:x}")
+    crate::tier1::process::sha256_hex(
+        format!("v1|{}|{mtime_ns}|{len}|{size}", path.to_lowercase()).as_bytes(),
+    )
 }
 
 /// The picture's (mtime ns, length): the version half of the cache key.
