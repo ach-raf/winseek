@@ -27,9 +27,20 @@
    rules read as raised in light and inset in dark — that asymmetry is the point. Light surfaces
    are cool-neutral and hairlines sit one step crisper so edges survive the lighter canvas;
    shadows use cool ink, shorter spread than the window's --shadow. */
+/* Arabic face (bundled): Figtree covers Latin only, so Arabic glyphs walk down the stack to
+ * Janna LT before the system fallback. The unicode-range keeps this face off Latin text. */
+@font-face {
+  font-family: "Janna LT";
+  src: url("./assets/janna-lt-regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+
 :root {
   color-scheme: light;
-  --font: "Figtree Variable", "Figtree", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font: "Figtree Variable", "Figtree", "Janna LT", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --font-display: var(--font);
   --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
 
@@ -579,7 +590,7 @@ h1, h2, h3, h4 { text-wrap: balance; }
 @media (forced-colors: active) {
   .row.sel, .lg-row.sel, .atile.sel, .calc.sel, .gr-item.on, .bg-row.on, .su-row.on,
   .co-idea.on, .lg-rm.on, .ck.on, .nv.on, .fc.on, .dseg button.on, .seg button.on,
-  .gv-seg button.on, .sres li.on, mark, ::highlight(pv-hits) {
+  .gv-seg button.on, .sres li.on, mark, ::highlight(pv-hits), ::highlight(pv-md-hits) {
     background-color: Highlight !important;
     color: HighlightText !important;
   }
