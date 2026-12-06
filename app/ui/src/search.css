@@ -17,7 +17,8 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 }
 .sbar input:focus-visible { outline: 0; }
 .sbar input::placeholder { color: var(--fg3); font-weight: 400; }
-.tbar .field input { font-size: 0.96875rem; }
+.tbar .field input { font-size: 1.125rem; } /* the full window has the width: the field reads like the popup's, not a toolbar input */
+.tbar .field .mag { width: 22px; height: 22px; }
 .stat { font-size: 0.78125rem; color: var(--fg3); white-space: nowrap; min-width: 190px; flex: none; transition: opacity 120ms ease; transition-delay: 0s; } /* fixed slot: "0 results" vs "9,204,976 results · 34 ms" must not move the search box */
 .stat b { font: 500 0.71875rem var(--mono); color: var(--fg2); }
 .stat.busy { opacity: .55; transition-delay: 150ms; } /* answers under 150 ms never show it */
@@ -190,9 +191,31 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .calc { margin: var(--sp-2) var(--sp-2) 2px; padding: var(--sp-4); border-radius: 12px; background: var(--bg2); border: var(--card-border); box-shadow: var(--card-shadow); display: flex; align-items: center; gap: var(--sp-4); cursor: default; }
 .shell.full .calc { margin-left: 10px; margin-right: 10px; } /* 12 + 10 = the 22px gutter */
 .calc.sel { box-shadow: inset 0 0 0 2px var(--sel-line); }
-.calc .ex { font-size: 0.9375rem; color: var(--fg3); }
-.calc .v { font-size: 2.5rem; font-weight: 700; letter-spacing: -.03em; line-height: 1; }
-.calc .k { margin-left: auto; display: inline-flex; gap: 7px; align-items: center; font-size: 0.78125rem; color: var(--fg2); }
+.calc .ex { font-size: 0.9375rem; color: var(--fg3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calc .v { font-size: 2.5rem; font-weight: 700; letter-spacing: -.03em; line-height: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calc .k { margin-left: auto; display: inline-flex; gap: 7px; align-items: center; font-size: 0.78125rem; color: var(--fg2); flex: none; }
+
+/* ---- definition card (single-word queries; Space / click expands) ---- */
+.defn { margin: var(--sp-2) var(--sp-2) 2px; padding: 14px var(--sp-4) 12px; border-radius: 12px; background: var(--bg2); border: var(--card-border); box-shadow: var(--card-shadow); cursor: default; }
+.shell.full .defn { margin-left: 10px; margin-right: 10px; } /* the same 22px gutter as the rows */
+.defn.sel { box-shadow: inset 0 0 0 2px var(--sel-line); }
+.dhead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.dword { font-size: 1.5rem; font-weight: 700; letter-spacing: -.02em; }
+.dipa { font-family: var(--mono); font-size: 0.875rem; color: var(--fg2); }
+.dfrom { font-size: 0.75rem; color: var(--fg3); }
+.dfrom b { font-weight: 600; color: var(--fg2); }
+.dhint { margin-left: auto; font-size: 0.71875rem; color: var(--fg3); white-space: nowrap; }
+.dsense { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; padding: 6px 0; }
+.dsense + .dsense { border-top: 1px solid var(--line); }
+.dpos { justify-self: start; padding-top: 2px; font-size: 0.6875rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--fg3); }
+.dgloss { margin: 0; font-size: 0.90625rem; line-height: 1.45; }
+.dex { margin: 4px 0 0; font-size: 0.8125rem; font-style: italic; color: var(--fg2); }
+.dsyn { margin: 6px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 0.78125rem; color: var(--fg3); }
+.dsyn button { padding: 0; font: inherit; color: var(--fg2); border-bottom: 1px dotted var(--line); }
+.dsyn button:hover { color: var(--fg); border-bottom-color: var(--fg2); }
+.dtr { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 0.78125rem; color: var(--fg2); }
+.dtr i { margin-right: 5px; font-style: normal; font-size: 0.6875rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--fg3); }
+.dmore { margin-top: 5px; font-size: 0.75rem; color: var(--fg3); }
 .none { padding: 70px var(--sp-5); text-align: center; color: var(--fg3); }
 .none b { display: block; font-size: 1.0625rem; color: var(--fg); margin-bottom: 4px; }
 /* launcher selection: an app card — icon, title, source, full wrapped path, Enter hint */
