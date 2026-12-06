@@ -1,0 +1,11 @@
+[package]
+name = "winseek-dictpack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.40", features = ["bundled"] }
+quick-xml = "0.42"
+sha2 = "0.10"

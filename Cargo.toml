@@ -10,6 +10,7 @@ members = [
     "crates/llama",
     "crates/layout",
     "tools/eval",
+    "tools/dictpack",
     "searchd",
     "mcp",
     "cli",

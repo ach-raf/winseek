@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "packs": [
+    {"lang":"ar","name":"Arabic","license":"Arabic WordNet · CC BY-SA 3.0","file":"dict-ar.db","bytes":1122304,"sha256":"a5d3d9e1d79659b3ce04267d2c0767d00dcbc0e8cfe56aa049f185d008c66240"},
+    {"lang":"es","name":"Spanish","license":"Spanish (MCR) · CC BY 3.0","file":"dict-es.db","bytes":1548288,"sha256":"d9ff82b2789ef2137184f2b3645b0fa9ccaa0afbc128e6b62149528b459f9e01"},
+    {"lang":"it","name":"Italian","license":"MultiWordNet · CC BY 3.0","file":"dict-it.db","bytes":1671168,"sha256":"ae726472d7308bf2420048b61a102b0ce5e6ac1cc7f69e78a4e468428f92da4a"}
+  ]
+}

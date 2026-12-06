@@ -11,3 +11,6 @@ node_modules/
 /llama-bin/
 
 .vite/
+
+# dictionary sources / generated packs (scripts/fetch-dict-data.ps1)
+/build/

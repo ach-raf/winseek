@@ -1,0 +1,21 @@
+winseek dictionary data (dict-en.db + dict-<lang>.db)
+=================================
+
+Definitions and synonyms: Princeton WordNet 3.0
+Copyright 2006 by Princeton University. All rights reserved.
+Licensed under the Princeton WordNet License (permissive; redistribution allowed
+with this notice). https://wordnet.princeton.edu/license-and-commercial-use
+
+Pronunciations: CMU Pronouncing Dictionary
+Copyright (C) 1993-2015 Carnegie Mellon University. BSD-style license
+(redistribution permitted with the copyright notice).
+
+Translations: Open Multilingual WordNet 1.4, language packs: arb, es, it
+Arabic WordNet: Creative Commons Attribution-ShareAlike 3.0
+Spanish (MCR) and Italian (MultiWordNet): Creative Commons Attribution 3.0
+Attribution: https://omwn.org/ and the citations in each pack's README.
+The combined translation data in this file is distributed under
+Creative Commons Attribution-ShareAlike 3.0.
+
+This file is data, not code: it is distributed under the licenses above while the
+winseek application itself remains MIT-licensed.
