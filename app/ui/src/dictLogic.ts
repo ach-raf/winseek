@@ -37,10 +37,15 @@ export function dictPhrase(p: Parsed): string | null {
 /** The text of a definition as one clipboard-friendly block. */
 export function definitionText(d: {
   word: string;
+  matched?: string;
   ipa: string | null;
+  via?: { lang: string; name: string } | null;
   senses: { pos: string; gloss: string; examples: string[]; synonyms: string[]; translations: { name: string; lemma: string }[] }[];
 }): string {
-  const head = d.ipa ? `${d.word} /${d.ipa}/` : d.word;
+  // A foreign headword says where the English senses came from, so a pasted card is not
+  // mistaken for an English entry.
+  const via = d.via ? ` (from ${d.via.name}${d.matched ? `: ${d.matched}` : ""})` : "";
+  const head = (d.ipa ? `${d.word} /${d.ipa}/` : d.word) + via;
   const senses = d.senses.map((s, i) => {
     const ex = s.examples.length ? ` (e.g. ${s.examples[0]})` : "";
     return `${i + 1}. ${s.pos}. ${s.gloss}${ex}`;

@@ -51,3 +51,12 @@ test("the clipboard text carries word, IPA, senses and translations", () => {
   assert.match(t, /2\. v\. tip laterally/);
   assert.equal(t.match(/Spanish: banco/g)?.length, 1); // translations deduped
 });
+
+test("a foreign headword says which pack reached the English senses", () => {
+  const t = definitionText({
+    word: "كتاب", matched: "book", ipa: null, via: { lang: "ar", name: "Arabic" },
+    senses: [{ pos: "n", gloss: "a written work", examples: [], synonyms: ["book"], translations: [] }],
+  });
+  assert.match(t, /^كتاب \(from Arabic: book\)/);
+  assert.match(t, /1\. n\. a written work/);
+});

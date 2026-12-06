@@ -577,6 +577,9 @@ export interface Definition {
   senses: DictSense[];
   /** Senses there are in all; `senses` may stop earlier. */
   total: number;
+  /** Set when the typed word was a language pack's own lemma (French, Arabic, …), so the
+   *  English senses were reached through that pack rather than by an English headword. */
+  via: { lang: string; name: string } | null;
 }
 /** A downloadable translation pack (Settings › Dictionary). */
 export interface DictPackInfo {

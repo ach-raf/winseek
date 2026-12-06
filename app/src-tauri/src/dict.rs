@@ -6,7 +6,7 @@
 //! Packs live in `%LOCALAPPDATA%\winseek\dicts\dict-<lang>.db` and are discovered on every
 //! lookup, so installing or removing one applies immediately, with no restart.
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -65,6 +65,14 @@ pub struct Sense {
     pub translations: Vec<Translation>,
 }
 
+/// Set when the typed word was itself a pack lemma: the card then shows the English senses
+/// that pack maps it to, and names the pack so the card is not mistaken for an English entry.
+#[derive(Serialize, Clone)]
+pub struct Via {
+    pub lang: String,
+    pub name: String,
+}
+
 #[derive(Serialize)]
 pub struct Definition {
     /// What the user typed.
@@ -75,6 +83,8 @@ pub struct Definition {
     /// Listed senses; `total` may be larger.
     pub senses: Vec<Sense>,
     pub total: usize,
+    /// A language pack the typed word was read through (`None` for an English headword).
+    pub via: Option<Via>,
 }
 
 #[derive(Serialize)]
@@ -160,6 +170,27 @@ struct OpenPack {
     lang: String,
     name: String,
     conn: Connection,
+    /// The pack carries `translation.lemma_norm` (packs built before schema v2 do not).
+    normalized: bool,
+}
+
+/// Says one thing once per process: a per-lookup warning would fill the log while typing.
+fn warn_once(msg: String) {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut seen) = seen.lock() {
+        if seen.insert(msg.clone()) {
+            eprintln!("{msg}");
+        }
+    }
+}
+
+/// Whether a pack has the normalized-lemma column (schema v2).
+fn has_norm_col(conn: &Connection) -> bool {
+    conn.prepare("SELECT lemma_norm FROM translation LIMIT 0")
+        .is_ok()
 }
 
 /// Installed packs. Manifest order first, then any extra `dict-*.db` the user dropped in.
@@ -176,10 +207,12 @@ fn open_packs() -> Vec<OpenPack> {
         }
         match open_read(&path) {
             Ok(conn) => {
+                let normalized = has_norm_col(&conn);
                 out.push(OpenPack {
                     lang: meta.lang.clone(),
                     name: meta.name.clone(),
                     conn,
+                    normalized,
                 });
                 seen.push(meta.lang.clone());
             }
@@ -202,7 +235,13 @@ fn open_packs() -> Vec<OpenPack> {
             }
             if let Ok(conn) = open_read(&path) {
                 let name = meta_value(&conn, "name").unwrap_or_else(|| lang.to_uppercase());
-                out.push(OpenPack { lang, name, conn });
+                let normalized = has_norm_col(&conn);
+                out.push(OpenPack {
+                    lang,
+                    name,
+                    conn,
+                    normalized,
+                });
             }
         }
     }
@@ -238,13 +277,16 @@ fn lookup(app: &tauri::AppHandle, word: &str) -> Result<Option<Definition>, Stri
 }
 
 fn lookup_at(en: &Path, word: &str) -> Result<Option<Definition>, String> {
+    lookup_in(en, word, &open_packs())
+}
+
+fn lookup_in(en: &Path, word: &str, packs: &[OpenPack]) -> Result<Option<Definition>, String> {
     let norm = normalize(word);
     if norm.is_empty() || norm.chars().count() > 60 {
         return Ok(None);
     }
     let conn = open_read(en)?;
     let forms = candidates(&norm);
-    let packs = open_packs();
 
     for form in &forms {
         let mut st = conn
@@ -270,56 +312,12 @@ fn lookup_at(en: &Path, word: &str) -> Result<Option<Definition>, String> {
         let total = rows.len();
         let mut senses = Vec::with_capacity(total.min(MAX_SENSES));
         for (id, key, pos, gloss, examples) in rows.into_iter().take(MAX_SENSES) {
-            let mut syn_st = conn
-                .prepare("SELECT word FROM sense WHERE synset = ?1 AND word <> ?2 ORDER BY rank, word LIMIT ?3")
-                .map_err(|e| e.to_string())?;
-            let synonyms: Vec<String> = syn_st
-                .query_map(rusqlite::params![id, form, MAX_SYNONYMS as i64], |r| {
-                    r.get(0)
-                })
-                .map_err(|e| e.to_string())?
-                .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())?;
-
-            let mut translations: Vec<Translation> = Vec::new();
-            for p in &packs {
-                let mut tr = p
-                    .conn
-                    .prepare(
-                        "SELECT lemma FROM translation WHERE synset = ?1 ORDER BY lemma LIMIT ?2",
-                    )
-                    .map_err(|e| e.to_string())?;
-                let lemmas: Vec<String> = tr
-                    .query_map(rusqlite::params![key, MAX_TRANSLATIONS as i64], |r| {
-                        r.get(0)
-                    })
-                    .map_err(|e| e.to_string())?
-                    .collect::<Result<_, _>>()
-                    .map_err(|e| e.to_string())?;
-                for lemma in lemmas {
-                    if !translations
-                        .iter()
-                        .any(|t| t.lemma == lemma && t.lang == p.lang)
-                    {
-                        translations.push(Translation {
-                            lang: p.lang.clone(),
-                            name: p.name.clone(),
-                            lemma,
-                        });
-                    }
-                }
-            }
-
             senses.push(Sense {
-                pos: pos.clone(),
+                pos,
                 gloss,
-                examples: if examples.is_empty() {
-                    Vec::new()
-                } else {
-                    examples.split('\n').map(str::to_string).collect()
-                },
-                synonyms,
-                translations,
+                examples: split_examples(&examples),
+                synonyms: synonyms_for(&conn, id, Some(form))?,
+                translations: translations_for(packs, &key)?,
             });
         }
 
@@ -329,9 +327,188 @@ fn lookup_at(en: &Path, word: &str) -> Result<Option<Definition>, String> {
             ipa: pron(&conn, &forms),
             senses,
             total,
+            via: None,
         }));
     }
-    Ok(None)
+
+    reverse_lookup(&conn, &norm, word, packs)
+}
+
+/// Where a sense sits in a printed dictionary: the everyday meaning of a foreign word is a noun
+/// far more often than a verb, and WordNet's keys sort verbs first.
+fn pos_rank(pos: &str) -> u8 {
+    match pos {
+        "n" => 0,
+        "v" => 1,
+        "a" | "s" => 2,
+        "r" => 3,
+        _ => 4,
+    }
+}
+
+/// The typed word read as a pack lemma, the way Dictionary.app queries a French source for a
+/// French word: packs map their own lemmas to English synsets, so a word that is not an
+/// English headword can still land on English senses (with the other packs' lemmas alongside).
+fn reverse_lookup(
+    conn: &Connection,
+    norm: &str,
+    typed: &str,
+    packs: &[OpenPack],
+) -> Result<Option<Definition>, String> {
+    // (pack index, synset key), kept in pack order and de-duplicated: the first pack that
+    // knows the word is the one the card names.
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    // The packs store `lemma_norm`; the typed word is keyed by the same rule (one rule, see
+    // crates/dictnorm), so a vocalized Arabic lemma answers to the plain word.
+    let key = winseek_dictnorm::key(norm);
+    for (pi, p) in packs.iter().enumerate() {
+        let sql = if p.normalized {
+            "SELECT synset FROM translation WHERE lemma_norm = ?1 ORDER BY synset"
+        } else {
+            warn_once(format!(
+                "winseek: dictionary pack {} predates normalized lemmas; reinstall it to look up \
+                 vocalized words",
+                p.lang
+            ));
+            "SELECT synset FROM translation WHERE lemma = ?1 ORDER BY synset"
+        };
+        let arg = if p.normalized { &key } else { norm };
+        let mut st = p.conn.prepare(sql).map_err(|e| e.to_string())?;
+        let keys: Vec<String> = st
+            .query_map([arg], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        for key in keys {
+            if !hits.iter().any(|(_, k)| *k == key) {
+                hits.push((pi, key));
+            }
+        }
+    }
+    if hits.is_empty() {
+        return Ok(None);
+    }
+
+    // Every sense the English core has for those synsets, nouns first, then by key. A pack
+    // carries no sense frequency, so this is the closest thing to "the main meaning" it can
+    // offer; the card lists the rest under it.
+    let mut found = Vec::new();
+    for (_, key) in &hits {
+        let row = conn
+            .query_row(
+                "SELECT id, pos, gloss, examples FROM synset WHERE key = ?1",
+                [key],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        // A pack built against another WordNet version may name synsets this core lacks.
+        let Some((id, pos, gloss, examples)) = row else {
+            continue;
+        };
+        found.push((pos_rank(&pos), key.clone(), id, pos, gloss, examples));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    if found.is_empty() {
+        return Ok(None);
+    }
+
+    let total = found.len();
+    let mut senses = Vec::new();
+    let mut english: Option<String> = None;
+    for (_, key, id, pos, gloss, examples) in found.into_iter().take(MAX_SENSES) {
+        let synonyms = synonyms_for(conn, id, None)?;
+        if english.is_none() {
+            english = synonyms.first().cloned();
+        }
+        senses.push(Sense {
+            pos,
+            gloss,
+            examples: split_examples(&examples),
+            synonyms,
+            translations: translations_for(packs, &key)?,
+        });
+    }
+
+    let (pi, _) = hits[0];
+    Ok(Some(Definition {
+        word: typed.trim().to_string(),
+        matched: english.unwrap_or_default(),
+        ipa: None,
+        total,
+        senses,
+        via: Some(Via {
+            lang: packs[pi].lang.clone(),
+            name: packs[pi].name.clone(),
+        }),
+    }))
+}
+
+/// Every other word of a synset, most common first; `exclude` drops the headword we matched.
+fn synonyms_for(
+    conn: &Connection,
+    synset: i64,
+    exclude: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT word FROM sense
+             WHERE synset = ?1 AND (?2 IS NULL OR word <> ?2)
+             ORDER BY rank, word LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let words = st
+        .query_map(
+            rusqlite::params![synset, exclude, MAX_SYNONYMS as i64],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(words)
+}
+
+/// The lemmas every installed pack has for one synset key, de-duplicated per language.
+fn translations_for(packs: &[OpenPack], key: &str) -> Result<Vec<Translation>, String> {
+    let mut out: Vec<Translation> = Vec::new();
+    for p in packs {
+        let mut tr = p
+            .conn
+            .prepare("SELECT lemma FROM translation WHERE synset = ?1 ORDER BY lemma LIMIT ?2")
+            .map_err(|e| e.to_string())?;
+        let lemmas: Vec<String> = tr
+            .query_map(rusqlite::params![key, MAX_TRANSLATIONS as i64], |r| {
+                r.get(0)
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        for lemma in lemmas {
+            if !out.iter().any(|t| t.lemma == lemma && t.lang == p.lang) {
+                out.push(Translation {
+                    lang: p.lang.clone(),
+                    name: p.name.clone(),
+                    lemma,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn split_examples(examples: &str) -> Vec<String> {
+    if examples.is_empty() {
+        Vec::new()
+    } else {
+        examples.split('\n').map(str::to_string).collect()
+    }
 }
 
 /// Count rows without loading them: the Settings row says how much data is installed.
@@ -357,7 +534,11 @@ pub fn status(app: &tauri::AppHandle) -> DictStatus {
         .iter()
         .map(|meta| {
             let path = dir.join(&meta.file);
-            let installed = path.exists();
+            // Installed means the file is the one this build pins. A pack from an older build
+            // has another size and is offered as a download again, which is how a rebuilt pack
+            // (a new schema, a new index) reaches a machine that already had one.
+            let local = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let installed = local == meta.bytes;
             let (local_bytes, lemmas) = if installed {
                 (
                     std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
@@ -539,6 +720,89 @@ mod tests {
         assert!(bank.senses.iter().any(|s| s.pos == "n"));
 
         assert!(lookup_at(&path, "zzzznotaword").expect("query").is_none());
+    }
+
+    #[test]
+    fn a_pack_lemma_reaches_the_english_senses() {
+        let Some(path) = en() else {
+            eprintln!("skip: resources/dict-en.db is not built (run scripts/fetch-dict-data.ps1)");
+            return;
+        };
+        // A pack maps its own lemma to a synset key; here "كتاب" is pinned to the synset that
+        // "book" leads with, which is exactly what OMW packs contain.
+        let key: String = {
+            let c = open_read(&path).expect("open en");
+            c.query_row(
+                "SELECT s.key FROM sense se JOIN synset s ON s.id = se.synset
+                 WHERE se.word = 'book' ORDER BY se.rank, s.id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("a book synset key")
+        };
+        let conn = Connection::open_in_memory().expect("pack");
+        conn.execute_batch(
+            "CREATE TABLE translation (synset TEXT NOT NULL, lemma TEXT NOT NULL,
+                                       lemma_norm TEXT NOT NULL,
+                                       PRIMARY KEY (synset, lemma)) WITHOUT ROWID;
+             CREATE INDEX translation_lemma ON translation(lemma_norm);",
+        )
+        .expect("pack schema");
+        let insert = |key: &str, lemma: &str| {
+            conn.execute(
+                "INSERT INTO translation (synset, lemma, lemma_norm) VALUES (?1, ?2, ?3)",
+                rusqlite::params![key, lemma, winseek_dictnorm::key(lemma)],
+            )
+            .expect("translation row");
+        };
+        // The pack stores the vocalized spelling, the way OMW's Arabic lemmas do; the reader
+        // types the plain word. Both sides meet on winseek-dictnorm's key.
+        insert(&key, "كِتَاب");
+        insert(&key, "livre");
+        insert(&key, "chat");
+        // The same French lemma also carries WordNet's verb sense of "book" (to reserve), whose
+        // key sorts before the noun's: the card must still lead with the noun.
+        insert("02498320-v", "livre");
+        let packs = vec![OpenPack {
+            lang: "ar".into(),
+            name: "Arabic".into(),
+            conn,
+            normalized: true,
+        }];
+
+        let d = lookup_in(&path, "كتاب", &packs)
+            .expect("query")
+            .expect("كتاب");
+        assert_eq!(d.word, "كتاب");
+        assert_eq!(d.matched, "book", "the English lemma it resolved to");
+        let via = d.via.as_ref().expect("the card names the pack");
+        assert_eq!((via.lang.as_str(), via.name.as_str()), ("ar", "Arabic"));
+        assert!(!d.senses.is_empty());
+        assert!(
+            d.senses.iter().any(|s| s.gloss.contains("written")),
+            "book's noun gloss: {:?}",
+            d.senses.first().map(|s| s.gloss.clone())
+        );
+
+        let livre = lookup_in(&path, "livre", &packs)
+            .expect("query")
+            .expect("livre");
+        assert_eq!(livre.matched, "book");
+        assert_eq!(livre.total, 2);
+        assert_eq!(livre.senses[0].pos, "n", "nouns lead the list");
+        assert_eq!(livre.senses[1].pos, "v");
+
+        // An English headword of the same spelling keeps its English entry: packs are the
+        // fallback, never an override.
+        let chat = lookup_in(&path, "chat", &packs)
+            .expect("query")
+            .expect("chat");
+        assert!(chat.via.is_none());
+        assert_eq!(chat.matched, "chat");
+
+        assert!(lookup_in(&path, "zzzznotaword", &packs)
+            .expect("query")
+            .is_none());
     }
 }
 
