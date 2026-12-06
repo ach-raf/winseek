@@ -30,8 +30,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: http://wsicon.localhost http://wsfile.localhost; media-src 'self' http://wsfile.localhost blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: http://wsicon.localhost http://wsfile.localhost; media-src 'self' http://wsfile.localhost blob: data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:5173; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: http://wsicon.localhost http://wsfile.localhost; media-src 'self' http://wsfile.localhost blob:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' blob: data: http://wsicon.localhost http://wsfile.localhost; media-src 'self' http://wsfile.localhost blob: data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:5173; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
     }
   },
   "bundle": {
@@ -47,7 +47,9 @@
     "resources": {
       "../../target/release/searchd.exe": "searchd.exe",
       "../../target/release/winseek-mcp.exe": "winseek-mcp.exe",
-      "../../target/release/winseek-cli.exe": "winseek-cli.exe"
+      "../../target/release/winseek-cli.exe": "winseek-cli.exe",
+      "resources/dict-en.db": "dict-en.db",
+      "resources/dict-NOTICE.txt": "dict-NOTICE.txt"
     },
     "windows": {
       "nsis": {

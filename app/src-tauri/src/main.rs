@@ -4,6 +4,7 @@ mod agent;
 mod autostart;
 mod changebus;
 mod commands;
+mod dict;
 mod fsutil;
 mod hotkeys;
 mod launch;
@@ -68,6 +69,11 @@ fn main() {
             agent::agent_mcp_path,
             agent::agent_path_status,
             agent::agent_path_set,
+            dict::dict_lookup,
+            dict::dict_status,
+            dict::dict_install,
+            dict::dict_remove,
+            dict::dict_open_folder,
             commands::search,
             commands::kind_counts,
             commands::status,

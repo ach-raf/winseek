@@ -63,6 +63,10 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 quick-xml = "0.42"
 # Tier 2: civil calendar math for the agent date filters (was hand-rolled Hinnant)
 jiff = "0.2"
+# Dictionary lemmatizer (WordNet morphy) with its WordNet slice baked in
+wordnet-lemmatizer = "0.1"
+# Local dictionary core + translation packs (read-only SQLite; crates/store enables `bundled`)
+rusqlite = "0.40"
 # Tier 2: percent_decode for wsicon:/preview query strings (was hand-rolled)
 percent-encoding = "2"
 # Tier 2: release tag ordering (0.3.0-beta.1 must order below 0.3.0)
