@@ -452,7 +452,8 @@ pub async fn dict_install(app: tauri::AppHandle, lang: String) -> Result<DictSta
             .call()
             .map_err(|e| format!("could not download the {} dictionary ({e})", meta.name))?;
         let mut buf = Vec::with_capacity(meta.bytes as usize);
-        resp.into_reader()
+        resp.into_body()
+            .into_reader()
             .read_to_end(&mut buf)
             .map_err(|e| format!("could not read the {} dictionary download ({e})", meta.name))?;
         install_bytes(&dir, meta, &buf)?;

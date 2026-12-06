@@ -4,7 +4,6 @@
 //! `image_url` part (400) nor `/embedding` + `image_data` (silently ignores the image,
 //! llama.cpp #30082).
 
-use std::io::Read;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -28,26 +27,29 @@ fn embed_err(msg: impl Into<String>) -> Error {
 /// Shortest text [`EmbedClient::embed_documents`] keeps halving towards.
 const MIN_SHRINK_CHARS: usize = 64;
 
-/// An HTTP error with the server's own message (llama-server answers `{"error":{"message":..}}`).
+/// An HTTP status error with the server's own message (llama-server answers
+/// `{"error":{"message":..}}`). ureq 3 only carries the code on `Error::StatusCode`, so callers
+/// that want the message read the body themselves and call this.
+fn status_error(code: u16, body: &str) -> Error {
+    let msg = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.to_string());
+    let msg: String = msg.trim().chars().take(300).collect();
+    if msg.is_empty() {
+        Error::Http(format!("status code {code}"))
+    } else {
+        Error::Http(format!("status code {code}: {msg}"))
+    }
+}
+
 fn http_err(e: ureq::Error) -> Error {
     match e {
-        ureq::Error::Status(code, resp) => {
-            let body = resp.into_string().unwrap_or_default();
-            let msg = serde_json::from_str::<Value>(&body)
-                .ok()
-                .and_then(|v| {
-                    v.pointer("/error/message")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .unwrap_or(body);
-            let msg: String = msg.trim().chars().take(300).collect();
-            if msg.is_empty() {
-                Error::Http(format!("status code {code}"))
-            } else {
-                Error::Http(format!("status code {code}: {msg}"))
-            }
-        }
+        ureq::Error::StatusCode(code) => status_error(code, ""),
         e => Error::Http(e.to_string()),
     }
 }
@@ -211,10 +213,14 @@ pub struct EmbedClient {
 
 impl EmbedClient {
     pub fn new(base_url: &str, api_key: &str) -> EmbedClient {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(300))
-            .build();
+        // `http_status_as_error(false)`: a rejected batch still needs parsing, because the
+        // server's message is what tells "too long for this batch" from "server is down".
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_per_read(Some(Duration::from_secs(300)))
+            .http_status_as_error(false)
+            .build()
+            .into();
         EmbedClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.to_string(),
@@ -230,15 +236,21 @@ impl EmbedClient {
         if expected == 0 {
             return Ok(Vec::new());
         }
-        let resp = self
+        let mut resp = self
             .agent
             .post(&format!("{}/v1/embeddings", self.base_url))
-            .set("Authorization", &self.auth())
-            .set("Content-Type", "application/json")
-            .send_string(&body.to_string())
+            .header("Authorization", &self.auth())
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
             .map_err(http_err)?;
-        let mut text = String::new();
-        resp.into_reader().read_to_string(&mut text)?;
+        let code = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| embed_err(format!("read: {e}")))?;
+        if !(200..300).contains(&code) {
+            return Err(status_error(code, &text));
+        }
         let v: Value =
             serde_json::from_str(&text).map_err(|e| embed_err(format!("bad json: {e}")))?;
         parse_embeddings(&v, expected)
@@ -331,14 +343,20 @@ impl EmbedClient {
 
     /// `(vision, audio)` from one `/props` call.
     fn props(&self) -> Result<(bool, bool)> {
-        let resp = self
+        let mut resp = self
             .agent
             .get(&format!("{}/props", self.base_url))
-            .set("Authorization", &self.auth())
+            .header("Authorization", &self.auth())
             .call()
             .map_err(http_err)?;
-        let mut text = String::new();
-        resp.into_reader().read_to_string(&mut text)?;
+        let code = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| embed_err(format!("read: {e}")))?;
+        if !(200..300).contains(&code) {
+            return Err(status_error(code, &text));
+        }
         let v: Value =
             serde_json::from_str(&text).map_err(|e| embed_err(format!("bad json: {e}")))?;
         Ok((props_vision(&v), props_audio(&v)))
@@ -348,7 +366,7 @@ impl EmbedClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 

@@ -5,7 +5,6 @@
 //! Bboxes are normalised to 0-1000, not in pixels.
 
 use std::any::Any;
-use std::io::Read;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -401,10 +400,11 @@ pub struct ParseClient {
 
 impl ParseClient {
     pub fn new(base_url: &str, api_key: &str) -> ParseClient {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(300))
-            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_per_read(Some(Duration::from_secs(300)))
+            .build()
+            .into();
         ParseClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key: api_key.to_string(),
@@ -414,15 +414,17 @@ impl ParseClient {
 
     /// Run one region prompt over one crop.
     pub fn recognize_region(&self, jpeg: &[u8], prompt: &str, max_tokens: u32) -> Result<String> {
-        let resp = self
+        let mut resp = self
             .agent
             .post(&format!("{}/v1/chat/completions", self.base_url))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
-            .set("Content-Type", "application/json")
-            .send_string(&region_request_body(jpeg, prompt, max_tokens).to_string())
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .send(region_request_body(jpeg, prompt, max_tokens).to_string())
             .map_err(|e| Error::Http(e.to_string()))?;
-        let mut text = String::new();
-        resp.into_reader().read_to_string(&mut text)?;
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| Error::Http(e.to_string()))?;
         let v: Value =
             serde_json::from_str(&text).map_err(|e| parse_err(format!("bad json: {e}")))?;
         Ok(clean_region_output(prompt, response_content(&v)?))

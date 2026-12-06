@@ -164,13 +164,18 @@ fn now_secs() -> u64 {
 }
 
 fn fetch() -> Result<Option<Release>, String> {
-    let body = ureq::get(API)
-        .set("User-Agent", "winseek-update-check")
-        .set("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(15))
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .into();
+    let body = agent
+        .get(API)
+        .header("User-Agent", "winseek-update-check")
+        .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| e.to_string())?
-        .into_string()
+        .body_mut()
+        .read_to_string()
         .map_err(|e| e.to_string())?;
     Ok(pick_release(&body))
 }

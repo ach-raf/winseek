@@ -4,7 +4,6 @@
 //! server-side, so the caller sends the plain query and plain documents. Never call
 //! `/v1/embeddings` on this server.
 
-use std::io::Read;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -90,21 +89,24 @@ impl RerankClient {
     }
 
     fn request(&self, query: &str, docs: &[String], timeout: Duration) -> Result<Vec<f32>> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(2).min(timeout))
-            .timeout(timeout)
-            .build();
-        let resp = agent
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(2).min(timeout)))
+            .timeout_global(Some(timeout))
+            .build()
+            .into();
+        let mut resp = agent
             .post(&format!("{}/v1/rerank", self.base_url))
-            .set("Authorization", &format!("Bearer {}", self.api_key))
-            .set("Content-Type", "application/json")
-            .send_string(&rerank_body(query, docs).to_string())
+            .header("Authorization", &format!("Bearer {}", self.api_key))
+            .header("Content-Type", "application/json")
+            .send(rerank_body(query, docs).to_string())
             .map_err(|e| match e {
-                ureq::Error::Status(code, _) => Error::Http(format!("status code {code}")),
+                ureq::Error::StatusCode(code) => Error::Http(format!("status code {code}")),
                 e => Error::Http(e.to_string()),
             })?;
-        let mut text = String::new();
-        resp.into_reader().read_to_string(&mut text)?;
+        let text = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| Error::Http(e.to_string()))?;
         let v: Value =
             serde_json::from_str(&text).map_err(|e| rerank_err(format!("bad json: {e}")))?;
         parse_scores(&v, docs.len())
@@ -121,7 +123,7 @@ fn halve(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 

@@ -206,6 +206,19 @@ enum Outcome {
     RangeNotSatisfiable,
 }
 
+/// Did this read fail because no bytes arrived within the per-read timeout?
+///
+/// ureq 2 surfaced that as an `io::Error` of kind `TimedOut`; ureq 3 turns its own
+/// `Error::Timeout(..)` into an `io::Error::other`, so the kind alone no longer tells.
+fn is_read_timeout(e: &std::io::Error) -> bool {
+    if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+        return true;
+    }
+    e.get_ref()
+        .and_then(|inner| inner.downcast_ref::<ureq::Error>())
+        .is_some_and(|inner| matches!(inner, ureq::Error::Timeout(_)))
+}
+
 fn download_into(
     url: &str,
     part: &Path,
@@ -218,29 +231,34 @@ fn download_into(
         .stall_window
         .min(Duration::from_secs(30))
         .max(Duration::from_millis(1));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(read_timeout)
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(read_timeout))
+        .build()
+        .into();
     let mut req = agent.get(url);
     if existing > 0 {
-        req = req.set("Range", &format!("bytes={existing}-"));
+        req = req.header("Range", format!("bytes={existing}-"));
     }
     let resp = match req.call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(416, _)) => return Ok(Outcome::RangeNotSatisfiable),
+        Err(ureq::Error::StatusCode(416)) => return Ok(Outcome::RangeNotSatisfiable),
         Err(e) => return Err(Error::Http(e.to_string())),
     };
-    let (mut offset, total) = if resp.status() == 206 {
+    let (mut offset, total) = if resp.status().as_u16() == 206 {
         let total = resp
-            .header("Content-Range")
+            .headers()
+            .get("Content-Range")
+            .and_then(|v| v.to_str().ok())
             .and_then(|v| v.rsplit('/').next())
             .and_then(|t| t.trim().parse::<u64>().ok());
         (existing, total)
     } else {
         // 200: server ignored Range (or fresh download); restart from scratch.
         let total = resp
-            .header("Content-Length")
+            .headers()
+            .get("Content-Length")
+            .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u64>().ok());
         (0, total)
     };
@@ -249,7 +267,7 @@ fn download_into(
     } else {
         File::create(part)?
     };
-    let mut reader = resp.into_reader();
+    let mut reader = resp.into_body().into_reader();
     let mut buf = vec![0u8; 256 * 1024];
     progress_cb(Progress {
         downloaded: offset,
@@ -261,7 +279,7 @@ fn download_into(
     loop {
         let n = match reader.read(&mut buf) {
             Ok(n) => n,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+            Err(e) if is_read_timeout(&e) => {
                 file.flush()?;
                 return Err(Error::Stalled(format!(
                     "no data for {:?} at {offset} bytes",
@@ -277,16 +295,18 @@ fn download_into(
             break;
         }
         file.write_all(&buf[..n])?;
-        if opts.is_cancelled() {
-            file.flush()?;
-            return Err(Error::Cancelled);
-        }
         offset += n as u64;
         win_bytes += n as u64;
+        // Report before honouring cancellation: a whole body can arrive in one read, and
+        // the callback is what flips the flag in the first place.
         progress_cb(Progress {
             downloaded: offset,
             total,
         });
+        if opts.is_cancelled() {
+            file.flush()?;
+            return Err(Error::Cancelled);
+        }
         if win_start.elapsed() >= opts.stall_window {
             if win_bytes < min_in_window {
                 file.flush()?;
