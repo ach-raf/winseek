@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, DictStatus, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
 import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
 import { refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
@@ -20,7 +20,7 @@ import { CustomThemesBlock } from "./CustomThemes";
 import type { ViewMode } from "./viewMode";
 import { Grp, Row, Seg, Switch, XIcon } from "./settingsUi";
 import { ConfirmButton, useConfirm } from "./Confirm";
-import { IChevL, ICmd, IContrast, IFolderStroke, IGear, IGrid, IKeyboard, IPulse, ISearch, ISparkle } from "./icons";
+import { IBook, IChevL, ICmd, IContrast, IFolderStroke, IGear, IGrid, IKeyboard, IPulse, ISearch, ISparkle } from "./icons";
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 const lc = (s: string) => s.toLowerCase();
@@ -837,6 +837,50 @@ function HkRec({ combo, onBlur, onKeyDown }: { combo: string | null; onBlur: () 
 export type { SettingsSection };
 
 /** General first, engine next, add-ons, diagnostics last (the known order); Ctrl+1..8 follow it. */
+
+/** Offline dictionary packs. English is part of the app; the other languages are one small
+ *  download each (Settings is where people expect dictionaries to be managed, like
+ *  Dictionary.app's list of sources). */
+function DictionarySection({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
+  const [st, setSt] = useState<DictStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => { backend.dictStatus().then(setSt).catch(onError); }, [backend, onError]);
+  const install = (lang: string) => {
+    setBusy(lang);
+    backend.dictInstall(lang).then(setSt).catch(onError).finally(() => setBusy(null));
+  };
+  const remove = (lang: string) => {
+    setBusy(lang);
+    backend.dictRemove(lang).then(setSt).catch(onError).finally(() => setBusy(null));
+  };
+  const en = st?.en;
+  return (
+    <>
+      <Grp id="dict-en" title="English" note="Built in. Definitions, examples and pronunciation work with no connection.">
+        <Row title="English dictionary" desc={en ? `${fmt(en.senses)} senses from ${fmt(en.synsets)} WordNet entries · ${formatSize(en.bytes)}` : "Not available in this install"}>
+          <span className="nums">{en ? "Installed" : "Missing"}</span>
+        </Row>
+      </Grp>
+      <Grp id="dict-packs" title="Other languages" note="Adds word translations under each English sense. One download per language; after that it works offline.">
+        {st?.packs.map((p) => (
+          <Row key={p.lang} title={p.name}
+               desc={p.installed ? `${fmt(p.lemmas)} translations · ${formatSize(p.local_bytes)} · ${p.license}` : `${formatSize(p.download_bytes)} download · ${p.license}`}>
+            {p.installed
+              ? <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.lang)} disabled={busy !== null} />
+              : <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{busy === p.lang ? "Downloading…" : "Download"}</button>}
+          </Row>
+        ))}
+        {!st && <Row title="Language packs" desc="Reading installed dictionaries…"><span /></Row>}
+      </Grp>
+      <Grp id="dict-folder" title="Storage" note="Packs are ordinary files here. You can also drop dict-<lang>.db in yourself.">
+        <Row title="Dictionary folder" desc={st?.folder ?? ""}>
+          <button className="gbtn" onClick={() => void backend.dictOpenFolder().catch(onError)}>Open</button>
+        </Row>
+      </Grp>
+    </>
+  );
+}
+
 const NAV: { id: SettingsSection; label: string; icon: ComponentType }[] = [
   { id: "general", label: SECTION_LABELS.general, icon: IGear },
   { id: "appearance", label: SECTION_LABELS.appearance, icon: IContrast },
@@ -844,6 +888,7 @@ const NAV: { id: SettingsSection; label: string; icon: ComponentType }[] = [
   { id: "indexing", label: SECTION_LABELS.indexing, icon: IFolderStroke },
   { id: "meaning", label: SECTION_LABELS.meaning, icon: ISparkle },
   { id: "launcher", label: SECTION_LABELS.launcher, icon: IGrid },
+  { id: "dictionary", label: SECTION_LABELS.dictionary, icon: IBook },
   { id: "agents", label: SECTION_LABELS.agents, icon: ICmd },
   { id: "status", label: SECTION_LABELS.status, icon: IPulse },
 ];
@@ -1135,6 +1180,7 @@ export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExc
             </>
           )}
           {section === "launcher" && <LauncherSection backend={backend} onError={onError} />}
+          {section === "dictionary" && <DictionarySection backend={backend} onError={onError} />}
           {section === "agents" && <AgentsSection backend={backend} onError={onError} />}
           {section === "general" && (
             <>

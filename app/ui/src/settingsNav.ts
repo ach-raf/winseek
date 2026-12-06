@@ -1,6 +1,6 @@
 /** Settings sidebar logic: remembered section, and filtering sections by a typed query. Pure (tested). */
 /** Known order: app-wide behaviour first, engine next, add-ons, diagnostics last. */
-export const SECTION_IDS = ["general", "appearance", "shortcuts", "indexing", "meaning", "launcher", "agents", "status"] as const;
+export const SECTION_IDS = ["general", "appearance", "shortcuts", "indexing", "meaning", "launcher", "dictionary", "agents", "status"] as const;
 export type SettingsSection = (typeof SECTION_IDS)[number];
 
 /** The one place section labels live; the sidebar nav and search results both render from it. */
@@ -11,6 +11,7 @@ export const SECTION_LABELS: Record<SettingsSection, string> = {
   indexing: "Indexing",
   meaning: "Search by meaning",
   launcher: "Apps and commands",
+  dictionary: "Dictionary",
   agents: "AI agents",
   status: "Status",
 };
@@ -23,6 +24,7 @@ export const SECTION_KEYWORDS: Record<SettingsSection, string> = {
   indexing: "indexing folders skipped ignored names gitignore source code index drives volumes",
   meaning: "search by meaning semantic models download embedding gemma parser pdf documents images rebuild re-index reindex download model llama pdfium pdf reader parser embedder embedding performance profile light balanced fast gpu memory vram background work pause resume set up",
   launcher: "apps and commands launcher apps start menu settings commands portable path uninstallers hidden usage history catalog",
+  dictionary: "dictionary definitions words word offline english translations languages language packs download arabic spanish italian pronunciation ipa senses thesaurus synonyms",
   agents: "ai agents mcp claude tools server log connect terminal command line path winseek-cli",
   status: "status health service volumes files log diagnostics",
 };
@@ -82,6 +84,9 @@ export const SETTING_INDEX: SettingEntry[] = [
   { id: "l-folders", section: "launcher", title: "Extra program folders", keywords: "folders scan programs portable launcher" },
   { id: "l-reindex", section: "launcher", title: "Re-scan apps", keywords: "catalog rescan refresh apps counts launcher" },
   { id: "l-history", section: "launcher", title: "Usage history", keywords: "history boost clear frequently used launcher" },
+  { id: "dict-en", section: "dictionary", title: "English dictionary", keywords: "dictionary english definitions senses wordnet pronunciation ipa offline built in" },
+  { id: "dict-packs", section: "dictionary", title: "Other languages", keywords: "dictionary translations language packs download install remove arabic spanish italian" },
+  { id: "dict-folder", section: "dictionary", title: "Dictionary folder", keywords: "dictionary folder storage open packs files" },
   { id: "a-enabled", section: "agents", title: "Let AI agents search your files", keywords: "agents mcp access read only enable claude" },
   { id: "a-content", section: "agents", title: "Let agents read file contents", keywords: "agents contents indexed any file scope" },
   { id: "a-path", section: "agents", title: "Use winseek-cli from any terminal", keywords: "cli path terminal command line environment" },

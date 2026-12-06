@@ -12,7 +12,7 @@ test("parseSection falls back to general", () => {
 });
 
 test("sections follow the known order: General first, Status last", () => {
-  assert.deepEqual(SECTION_IDS, ["general", "appearance", "shortcuts", "indexing", "meaning", "launcher", "agents", "status"]);
+  assert.deepEqual(SECTION_IDS, ["general", "appearance", "shortcuts", "indexing", "meaning", "launcher", "dictionary", "agents", "status"]);
 });
 
 test("empty query keeps everything", () => {

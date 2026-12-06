@@ -4,7 +4,7 @@ import { PicTile, type PicTileEvents } from "./PicTile";
 import { gridMetrics, type GridMetrics } from "./gridLogic";
 import { compress } from "./sparseGrid";
 import { extOf } from "./previewLogic";
-import type { Backend, Hit, LaunchHit, LaunchItem } from "./types";
+import type { Backend, Definition, Hit, LaunchHit, LaunchItem } from "./types";
 import type { OvItem, OvSection, SectionId } from "./overviewLogic";
 import { Hint } from "./Hint";
 import { gridKey, matchPct, nicePath, reasonOf, secAt, secSize } from "./overviewLogic";
@@ -243,6 +243,49 @@ const WaitTile = memo(function WaitTile({ i, sel, g }: { i: number; sel: boolean
   return <div className={"pt" + (sel ? " sel" : "")} data-i={i} data-sel={sel ? "1" : undefined} aria-hidden="true" style={{ width: g.tileW, height: g.tileH }} />;
 });
 
+/** WordNet parts of speech as the labels a reader expects. */
+const POS_NAME: Record<string, string> = { n: "noun", v: "verb", a: "adjective", s: "adjective", r: "adverb" };
+
+/** The dictionary entry: a compact two-sense card that expands (Space / click) to every sense,
+ *  its examples, clickable synonyms, and the translations from installed language packs. */
+function DefinitionCard({ i, sel, d, open, h, onToggle, onWord }: {
+  i: number; sel: boolean; d: Definition; open: boolean; h: ItemHandlers;
+  onToggle?: () => void; onWord?: (word: string) => void;
+}) {
+  const senses = open ? d.senses : d.senses.slice(0, 2);
+  const same = d.matched.trim().toLowerCase() === d.word.trim().toLowerCase();
+  return (
+    <div className={"defn" + (sel ? " sel" : "")} role="option" aria-selected={sel} aria-label={`Definition: ${d.word}`} data-sel={sel ? "1" : undefined} data-i={i}
+         onClick={() => { h.onSelect(i); onToggle?.(); }} onContextMenu={(e) => e.preventDefault()}>
+      <div className="dhead">
+        <span className="dword">{d.word}</span>
+        {d.ipa && <span className="dipa">/{d.ipa}/</span>}
+        {!same && <span className="dfrom">from <b>{d.matched}</b></span>}
+        <span className="dhint">{open ? "Space collapses" : `${d.total} sense${d.total === 1 ? "" : "s"} · Space expands`}</span>
+      </div>
+      {senses.map((s, j) => (
+        <div className="dsense" key={j}>
+          <span className="dpos">{POS_NAME[s.pos] ?? s.pos}</span>
+          <div className="dmain">
+            <p className="dgloss">{s.gloss}</p>
+            {open && s.examples.map((ex, k) => <p className="dex" key={k}>“{ex}”</p>)}
+            {open && s.synonyms.length > 0 && (
+              <p className="dsyn">Also: {s.synonyms.map((w) => (
+                <button key={w} tabIndex={-1} title={`Look up “${w}”`} onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => { e.stopPropagation(); onWord?.(w); }}>{w}</button>
+              ))}</p>
+            )}
+            {open && s.translations.length > 0 && (
+              <p className="dtr">{s.translations.map((t) => <span key={t.lang + t.lemma}><i>{t.lang}</i>{t.lemma}</span>)}</p>
+            )}
+          </div>
+        </div>
+      ))}
+      {!open && d.senses.length > 2 && <div className="dmore">+{d.senses.length - 2} more sense{d.senses.length - 2 === 1 ? "" : "s"} · click or Space</div>}
+    </div>
+  );
+}
+
 /** The calculator result card (replaces the Top result row). */
 function CalcCard({ it, i, sel, expr, h }: { it: OvItem; i: number; sel: boolean; expr: string; h: ItemHandlers }) {
   return (
@@ -429,7 +472,7 @@ function useGridInner(scrollRef: React.RefObject<HTMLDivElement | null>, active:
   return w;
 }
 
-export function Overview({ onMore, onGridCols, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead }: {
+export function Overview({ onMore, onGridCols, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord }: {
   /** A plain picture grid (the "Other names containing" fold) scrolled near the end of what is loaded. A sparse
    *  grid never asks: it has every position from the start and reads by chunk itself (`sparse.view`). */
   onMore?: () => void;
@@ -444,6 +487,11 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
   scrollRef: React.RefObject<HTMLDivElement | null>; armed: string | null;
   /** Static content above the sections (the home's search suggestions); scrolls with the list. */
   lead?: ReactNode;
+  /** The definition card is expanded (all senses, examples, synonyms, translations). */
+  defOpen?: boolean;
+  onDefToggle?: () => void;
+  /** A synonym was clicked: look that word up. */
+  onDefWord?: (word: string) => void;
 }) {
   // Section offsets, derived up front: a mutation inside the JSX map closure would be a
   // render-phase write the React compiler can't prove (and would flag).
@@ -472,6 +520,10 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
         const first = s.items[0];
         if (s.id === "top" && first?.calc !== undefined) {
           return <CalcCard key={s.id} it={first} i={start} sel={start === sel} expr={query.trim()} h={handlers} />;
+        }
+        if (s.id === "definition" && first?.def) {
+          return <DefinitionCard key={s.id} i={start} sel={start === sel} d={first.def} open={!!defOpen} h={handlers}
+                                 onToggle={onDefToggle} onWord={onDefWord} />;
         }
         return (
           <section key={s.id} className={"ov-sec s-" + s.id} aria-label={s.title}>

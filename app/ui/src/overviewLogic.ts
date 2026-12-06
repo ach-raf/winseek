@@ -1,4 +1,4 @@
-import type { Hit, LaunchHit, LaunchItem, SemanticHit } from "./types";
+import type { Definition, Hit, LaunchHit, LaunchItem, SemanticHit } from "./types";
 import { pickTop } from "./launchLogic.ts";
 import { NAME_START, NAME_WORD, nameHolds, nameMatch, picReason, queryWords, rankPictures, type NameMatch, type Pic } from "./pictureRank.ts";
 import { kindOf } from "./format.ts";
@@ -6,6 +6,7 @@ import { gridStep } from "./gridLogic.ts";
 
 /** Result overview: a Top result, then a few rows per section with "Show all"; home = Most used + Recent files. */
 export type SectionId = "top" | "apps" | "settings" | "commands" | "files" | "images" | "docs" | "weak" | "namepics" | "mostused" | "recent"
+  | "definition"
   | "k:folder" | "k:doc" | "k:image" | "k:video" | "k:audio" | "k:archive" | "k:other";
 /** A section can be opened on its own ("Show all"); files open the full virtualised list instead. */
 export type Expand = null | "files" | "images" | "docs" | "apps" | "settings" | "meaning";
@@ -33,6 +34,8 @@ export interface OvItem {
   launch?: LaunchHit;
   /** The calculator Top result carries the result string (Enter copies it). */
   calc?: string;
+  /** The dictionary entry behind a Definition card. */
+  def?: Definition;
   /** Pictures: the final score relative to the best picture (1-100), why it is listed, and how the typed words sit in its name. */
   pct?: number | null;
   why?: string | null;
@@ -233,6 +236,8 @@ export function buildOverview(opts: {
   portable?: Hit[];
   /** When the query is pure arithmetic, the calculator result takes the Top result slot. */
   calc?: string;
+  /** A dictionary hit for the typed word: its own card under the top result. */
+  def?: Definition;
   /** Columns of the Pictures grid (4 in the popup, 5 in the full window); two rows are shown. */
   photoCols?: number;
   /** Pictures whose name has the typed words as words (the index's `ws:` answer), beyond the rows in `names`. */
@@ -294,6 +299,19 @@ export function buildOverview(opts: {
     shownPaths.add(k(top.hit.path));
     const resolved = top.launch ? launchPath(top.launch) : null;
     if (resolved) shownPaths.add(k(resolved)); // the same exe is not listed again under Files
+  }
+  // Definition: a single word the dictionary knows gets its own card under the top result,
+  // like Spotlight's dictionary entry above matching documents. It never takes the top slot:
+  // a file or app with that name must still win.
+  if (!expand && opts.def) {
+    const d = opts.def;
+    sections.push({
+      id: "definition",
+      title: "Definition",
+      items: [{ key: "def:" + d.matched, section: "definition", hit: { name: d.word, path: "winseek:define", is_dir: false, size: null, mtime: null }, def: d }],
+      total: 1,
+      more: false,
+    });
   }
   const notTop = (h: LaunchHit) => top?.key !== "l:" + h.item.id; // the top result is taken out of its own section
 

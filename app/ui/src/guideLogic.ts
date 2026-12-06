@@ -16,7 +16,7 @@ export interface GuideTerm {
 }
 
 export interface GuideGroup {
-  id: "kind" | "date" | "size" | "ext" | "advanced";
+  id: "kind" | "date" | "size" | "ext" | "advanced" | "try";
   title: string;
   blurb: string;
   terms: GuideTerm[];
@@ -60,6 +60,16 @@ export const GUIDE: GuideGroup[] = [
   {
     id: "ext", title: "File type", blurb: "By extension",
     terms: ["pdf", "docx", "xlsx", "pptx", "csv", "txt", "png", "jpg", "mp4", "mp3", "zip", "exe"].map((e) => ({ label: `.${e}`, text: e, type: "ext" as const })),
+  },
+  {
+    id: "try", title: "Dictionary & calculator", blurb: "A word, or an expression — offline",
+    terms: [
+      { label: "define serendipity", text: "define serendipity", hint: "Any word or short phrase; a bare word also shows its card" },
+      { label: "5 miles in km", text: "5 miles in km", hint: "Distances, weights and temperatures" },
+      { label: "100F to C", text: "100F to C", hint: "Temperature conversion" },
+      { label: "20% of 80", text: "20% of 80", hint: "Arithmetic and percentages" },
+      { label: "sqrt(2)", text: "sqrt(2)", hint: "Functions use the usual names: sqrt, sin, log" },
+    ],
   },
   {
     id: "advanced", title: "Power syntax", blurb: "Type these straight into the search box",

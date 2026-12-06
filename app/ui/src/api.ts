@@ -1,5 +1,5 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
-import type { Backend, DiskUsage, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateState } from "./types";
+import type { Backend, Definition, DictStatus, DiskUsage, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateState } from "./types";
 
 interface TauriGlobal {
   core: {
@@ -171,6 +171,11 @@ function tauriBackend(t: TauriGlobal): Backend {
     libraryBigFiles: (limit) => inv<Hit[]>("library_big_files", { limit }),
     diskUsage: (path, limit) => inv<DiskUsage>("disk_usage", { path, limit: limit ?? 0 }),
     diskUsageDetail: (path, topFiles) => inv<UsageDetail>("disk_usage_detail", { path, topFiles: topFiles ?? 100 }),
+    dictLookup: (word) => inv<Definition | null>("dict_lookup", { word }),
+    dictStatus: () => inv<DictStatus>("dict_status"),
+    dictInstall: (lang) => inv<DictStatus>("dict_install", { lang }),
+    dictRemove: (lang) => inv<DictStatus>("dict_remove", { lang }),
+    dictOpenFolder: () => inv("dict_open_folder"),
     libraryDims: (paths) => inv<([number, number] | null)[]>("library_dims", { paths }),
   };
 }

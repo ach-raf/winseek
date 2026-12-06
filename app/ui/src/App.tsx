@@ -1,13 +1,14 @@
 import { Fragment, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Backend, DriveSpace, Filter, FsDelta, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, ServiceState, Sort } from "./types";
+import type { Backend, Definition, DriveSpace, Filter, FsDelta, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, ServiceState, Sort } from "./types";
 import { SearchGuide } from "./SearchGuide";
 import { backspaceDropsChip, hasRanges, kindScope, nameQuery, parseQuery, rangeClause } from "./filters";
 import { partQuery, wordQuery } from "./pictureRank";
 import { usePicChunks } from "./usePicChunks";
 import { pathQueryFromPaste } from "./pathNorm";
+import { definitionText, dictPhrase } from "./dictLogic";
 import { fitMenuRect } from "./popupLogic";
 import { previewSelectionText } from "./previewLogic";
-import { calc } from "./calc.ts";
+import { fendCalc, preloadFend } from "./fend";
 import { FirstRun, type Summary } from "./FirstRun";
 import { Setup } from "./Setup";
 import { Settings } from "./Settings";
@@ -486,7 +487,30 @@ export default function App({ backend }: { backend: Backend }) {
   );
   const overview = (sort === "rel" || meaningScope) && expand !== "files" && !(drive && query.trim() === ""); // a drive scope with an empty box lands on the plain sortable list, not grouped sections
   // The calculator Top Hit belongs to "all" only — a type filter means "show me that kind of file".
-  const calcResult = useMemo(() => (settingsScope || expand || effFilter !== "all" ? null : calc(parsed.text)), [parsed.text, settingsScope, expand, effFilter]);
+  // The calculator is wasm: load it after the first paint, then evaluate on every keystroke.
+  const [calcReady, setCalcReady] = useState(false);
+  useEffect(() => { void preloadFend().then(() => setCalcReady(true)); }, []);
+  const calcResult = useMemo(() => (calcReady && !settingsScope && !expand && effFilter === "all" ? fendCalc(parsed.text) : null),
+    [calcReady, parsed.text, settingsScope, expand, effFilter]);
+
+  // The dictionary card: a single word (or "define ...") is looked up after a short pause, so
+  // typing "bank" does not fire one lookup per keystroke. The last hit stays until replaced.
+  const dictQuery = useMemo(
+    () => (settingsScope || expand || drive || effFilter !== "all" ? null : dictPhrase(parsed)),
+    [parsed, settingsScope, expand, drive, effFilter],
+  );
+  const [defn, setDefn] = useState<Definition | null>(null);
+  const [defOpen, setDefOpen] = useState(false);
+  useEffect(() => {
+    if (!dictQuery) { setDefn(null); setDefOpen(false); return; }
+    let dead = false;
+    const t = window.setTimeout(() => {
+      backend.dictLookup(dictQuery)
+        .then((d) => { if (!dead) { setDefn(d); setDefOpen(false); } })
+        .catch((e: unknown) => { if (!dead) { setDefn(null); console.warn("winseek: dictionary lookup failed", e); } });
+    }, 120);
+    return () => { dead = true; window.clearTimeout(t); };
+  }, [dictQuery, backend]);
   // Launcher rows follow the type filter (a Folders search must not put a settings page in the Top Hit slot).
   const launchSel = useMemo(
     () => (drive ? [] : launchForFilter(launch, settingsScope ? "settings" : effFilter)), // apps / settings have no drive
@@ -521,11 +545,11 @@ export default function App({ backend }: { backend: Backend }) {
       : buildOverview({
         names: settingsScope || meaningScope ? [] : headRows, nameTotal: settingsScope || meaningScope ? 0 : data.total, sem: semHits, semMore: sem.more, reranked: sem.reranked, text: parsed.text,
         picNames: picNames?.hits, picTotal: picNamesNow?.total, picTail: picTail?.hits, picNameTotal: effFilter === "images" ? data.total : nameCounts?.images,
-        expand: ovExpand, isImage: (n) => kindOf(n, false) === "image", launch: launchSel, portable, calc: calcResult ?? undefined,
+        expand: ovExpand, isImage: (n) => kindOf(n, false) === "image", launch: launchSel, portable, calc: calcResult ?? undefined, def: defn ?? undefined,
         photoCols: gridCols.images, weakOpen, groupByKind, kindFolds,
         picGrid: picsOpen && picsWanted ? { total: picGrid.total, at: picGrid.at, view: picGrid.view } : undefined,
       })),
-    [isRecent, mruHits, gridCols, headRows, picNames, picNamesNow, picTail, effFilter, nameCounts, data.total, semHits, sem.more, sem.reranked, parsed.text, ovExpand, launchSel, portable, calcResult, settingsScope, meaningScope, weakOpen, groupByKind, kindFolds, picsOpen, picsWanted, picGrid.total, picGrid.at, picGrid.view],
+    [isRecent, mruHits, gridCols, headRows, picNames, picNamesNow, picTail, effFilter, nameCounts, data.total, semHits, sem.more, sem.reranked, parsed.text, ovExpand, launchSel, portable, calcResult, defn, settingsScope, meaningScope, weakOpen, groupByKind, kindFolds, picsOpen, picsWanted, picGrid.total, picGrid.at, picGrid.view],
   );
   // The meaning matches the name index does not count, for the type chips (any view, not just the opened grid).
   const byMeaning = useMemo(() => (isRecent || settingsScope ? { picsByMeaning: 0, docsByMeaning: 0 } : meaningOnly(semHits, parsed.text, (n) => kindOf(n, false) === "image")),
@@ -1076,6 +1100,10 @@ export default function App({ backend }: { backend: Backend }) {
       void backend.copyTextHtml(ovItem.calc).then(() => backend.hide()).catch(fail);
       return;
     }
+    if (ovItem?.def) { // definition: Enter copies the entry (word, IPA, senses, translations)
+      void backend.copyTextHtml(definitionText(ovItem.def)).then(() => backend.hide()).catch(fail);
+      return;
+    }
     if (ovItem?.launch) { void launchAct(ovItem.launch, ctrl && shift ? "admin" : ctrl ? "reveal" : "open"); return; }
     void act(ctrl ? "reveal" : "open", current);
   };
@@ -1395,7 +1423,7 @@ export default function App({ backend }: { backend: Backend }) {
       const menuAtSelection = () => {
         const el = listRef.current;
         if (!el || !current) return;
-        if (ovItem?.calc !== undefined) return; // no file actions on a calculator row (More hides on it too)
+        if (ovItem?.calc !== undefined || ovItem?.def) return; // no file actions on a calculator/definition row (More hides on it too)
         if (overview) {
           const sr = ovRef.current?.querySelector('[data-sel="1"]')?.getBoundingClientRect();
           if (!sr) return;
@@ -1516,6 +1544,7 @@ export default function App({ backend }: { backend: Backend }) {
           // Space closes Quick Look; it opens it when it cannot be a typed space (empty box, after
           // arrowing, or after clicking a row). Launch rows have no preview: Space is a no-op there.
           // Closing hands the space back to the query, so composing "ab cd" right after works.
+          if (ovItem?.def && (navigated.current || query.trim() === "")) { e.preventDefault(); setDefOpen((v) => !v); break; }
           if (ovItem?.launch) break;
           if (pvOpen) { e.preventDefault(); setQuickLook(false); } // Space stays a Quick Look toggle until you type
           else if (current && !showPanelRef.current && !setupOpenRef.current && (e.ctrlKey || navigated.current || query.trim() === "")) {
@@ -2101,23 +2130,25 @@ export default function App({ backend }: { backend: Backend }) {
   const selItem = overview ? ovItem : undefined;
   const hasSel = overview ? !!ovItem : !!current;
   const isCalcSel = selItem?.calc !== undefined;
+  const isDefSel = selItem?.def !== undefined;
   const launchSelHit = selItem?.launch && !isCalcSel ? selItem.launch : undefined;
-  const primary = isCalcSel ? "Copy result" : launchSelHit ? launchVerb(launchSelHit) : selItem?.section === "apps" ? "Launch" : "Open";
+  const primary = isCalcSel ? "Copy result" : isDefSel ? "Copy definition" : launchSelHit ? launchVerb(launchSelHit) : selItem?.section === "apps" ? "Launch" : "Open";
   const second: { label: string; keys: string[]; run: () => void } | null =
     launchSelHit ? (launchSelHit.item.kind === "app" && launchSelHit.item.admin_ok ? { label: "Run as admin", keys: ["Ctrl", "Shift", "↵"], run: () => enter(true, true) } : null)
+    : isDefSel ? { label: defOpen ? "Collapse" : "More senses", keys: ["Space"], run: () => setDefOpen((v) => !v) }
     : isCalcSel || !hasSel ? null
     : { label: "Show in folder", keys: ["Ctrl", "↵"], run: () => enter(true, false) };
   const keep = (e: React.MouseEvent) => e.preventDefault(); // buttons must not take the caret from the box
-  const canPreview = hasSel && !isCalcSel && !launchSelHit && !!current;
+  const canPreview = hasSel && !isCalcSel && !isDefSel && !launchSelHit && !!current;
   const actions = !showPanel && hasSel ? (
     <>
       {canPreview && <><button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => setQuickLook(!pvOpen)}>{pvOpen ? "Close preview" : "Preview"} <kbd>Space</kbd></button><span className="vr" /></>}
       <button className="act pri" tabIndex={-1} onMouseDown={keep} onClick={() => enter(false, false)}>{primary} <kbd>{"↵"}</kbd></button>
       {second && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep} onClick={second.run}>{second.label} {second.keys.map((k) => <kbd key={k}>{k}</kbd>)}</button></>}
-      {!isCalcSel && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep}
+      {!isCalcSel && !isDefSel && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep}
           onClick={() => { if (launchSelHit) void launchAct(launchSelHit, "copy"); else void act("copy", current); }}
           title="Put the full path on the clipboard">Copy path <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>C</kbd></button></>}
-      {!isCalcSel && <button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => menuAtRef.current()} title="Rename, Recycle, Copy path, Properties — every action with its shortcut">More <kbd>Ctrl</kbd><kbd>K</kbd></button>}
+      {!isCalcSel && !isDefSel && <button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => menuAtRef.current()} title="Rename, Recycle, Copy path, Properties — every action with its shortcut">More <kbd>Ctrl</kbd><kbd>K</kbd></button>}
     </>
   ) : null;
 
@@ -2155,7 +2186,6 @@ export default function App({ backend }: { backend: Backend }) {
           <header className="tbar">
             <div className="field sbar">{searchInner}</div>
             {statEl}
-            <span className="sp" />
             {winControls}
           </header>
         ) : (
@@ -2245,7 +2275,9 @@ export default function App({ backend }: { backend: Backend }) {
               // reopenable heading, so folds can never produce the dead "No results" screen (folds persist in storage).
             ) : ov.nav.length > 0 || ov.sections.some((s) => s.total > 0) || isRecent ? (
               <Overview onMore={moreTail} onGridCols={setPicCols} sections={ov.sections} sel={osel} renaming={renaming} query={parsed.text} backend={backend} expanded={!!expand} loading={sem.loading || picsBusy}
-                        handlers={ovHandlers} onExpand={(id) => { if (id !== "top") setExpand(id as Expand); refocus(); }} onBack={() => { setExpand(null); refocus(); }} onToggleWeak={() => { setWeakOpen((o) => !o); refocus(); }} onToggleFold={(id) => { toggleKindFold(id.slice(2)); refocus(); }} scrollRef={ovRef} armed={armed} lead={qsug} />
+                        handlers={ovHandlers} onExpand={(id) => { if (id !== "top") setExpand(id as Expand); refocus(); }} onBack={() => { setExpand(null); refocus(); }} onToggleWeak={() => { setWeakOpen((o) => !o); refocus(); }} onToggleFold={(id) => { toggleKindFold(id.slice(2)); refocus(); }} scrollRef={ovRef} armed={armed} lead={qsug}
+                        defOpen={defOpen} onDefToggle={() => setDefOpen((v) => !v)}
+                        onDefWord={(w) => { histAt.current = -1; setQuery(/\s/.test(w) ? `define ${w}` : w); inputRef.current?.focus(); }} />
             ) : loaded && !waitingSem ? (
               <div className="none">
                 {meaningScope && parsed.text.trim().length < 2

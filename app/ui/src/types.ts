@@ -563,6 +563,38 @@ export interface NearState {
   error: string | null;
 }
 
+/** One translation lemma for a sense, from a language pack the user installed in Settings. */
+export interface DictTranslation { lang: string; name: string; lemma: string }
+/** One WordNet sense behind a definition card. */
+export interface DictSense { pos: string; gloss: string; examples: string[]; synonyms: string[]; translations: DictTranslation[] }
+/** What the dictionary knows about the typed word. */
+export interface Definition {
+  /** As the user typed it. */
+  word: string;
+  /** The headword that matched after lemmatizing ("ran" -> "run"). */
+  matched: string;
+  ipa: string | null;
+  senses: DictSense[];
+  /** Senses there are in all; `senses` may stop earlier. */
+  total: number;
+}
+/** A downloadable translation pack (Settings › Dictionary). */
+export interface DictPackInfo {
+  lang: string;
+  name: string;
+  license: string;
+  download_bytes: number;
+  installed: boolean;
+  local_bytes: number;
+  lemmas: number;
+}
+export interface DictStatus {
+  /** The bundled English core; null when it is missing from the install. */
+  en: { bytes: number; senses: number; synsets: number } | null;
+  packs: DictPackInfo[];
+  folder: string;
+}
+
 export interface Backend {
   /** `exclude`: full paths taken out of the stream before `offset` / `limit` and `total` apply (the picture
    *  grid lists its meaning matches first and pages the name matches without them, by exact offset). */
@@ -689,6 +721,15 @@ export interface Backend {
   openLibrary(): Promise<void>;
   /** Back from the library: show the popup again. */
   openPopup(): Promise<void>;
+  // ---- dictionary ----
+  /** Offline definition of one word or phrase; null when no installed dictionary knows it. */
+  dictLookup(word: string): Promise<Definition | null>;
+  dictStatus(): Promise<DictStatus>;
+  /** Download and checksum a language pack; resolves to the status after the install. */
+  dictInstall(lang: string): Promise<DictStatus>;
+  dictRemove(lang: string): Promise<DictStatus>;
+  /** Open the folder the packs live in (manual installs and removals). */
+  dictOpenFolder(): Promise<void>;
   // ---- launcher ----
   launchSearch(query: string, limit: number): Promise<LaunchHit[]>;
   /** Totals of the query per type chip, in the order of `kinds` — one call for all of them. */

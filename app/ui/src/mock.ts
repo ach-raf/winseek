@@ -804,6 +804,13 @@ function animeMeaning(q: string): SemanticHit[] {
   return [...named, ...unnamed];
 }
 
+/** Language packs the browser mock offers (the real app reads this from dict.db + manifest). */
+const mockPacks = [
+  { lang: "ar", name: "Arabic", license: "Arabic WordNet · CC BY-SA 3.0", download_bytes: 1_122_304, installed: false, local_bytes: 0, lemmas: 0 },
+  { lang: "es", name: "Spanish", license: "Spanish (MCR) · CC BY 3.0", download_bytes: 1_548_288, installed: false, local_bytes: 0, lemmas: 0 },
+  { lang: "it", name: "Italian", license: "MultiWordNet · CC BY 3.0", download_bytes: 1_671_168, installed: false, local_bytes: 0, lemmas: 0 },
+];
+
 export const mockBackend: Backend = {
   async kindCounts(query, kinds) {
     return Promise.all(
@@ -1399,6 +1406,45 @@ export const mockBackend: Backend = {
     return mockUsageDetail(path, topFiles);
   },
   async libraryDims(paths) { return paths.map((p) => { const f = libByPath.get(p); return f && f.w ? [f.w, f.h] as [number, number] : null; }); },
+  async dictLookup(word) {
+    const w = word.trim().toLowerCase();
+    if (w === "bank") {
+      return {
+        word, matched: "bank", ipa: "bæŋk", total: 6,
+        senses: [
+          { pos: "n", gloss: "a financial institution that accepts deposits and channels the money into lending activities", examples: ["he cashed a check at the bank"], synonyms: ["depository financial institution", "banking concern"],
+            translations: [{ lang: "es", name: "Spanish", lemma: "banco" }, { lang: "it", name: "Italian", lemma: "banca" }, { lang: "ar", name: "Arabic", lemma: "مصرف" }] },
+          { pos: "n", gloss: "sloping land (especially the slope beside a body of water)", examples: [], synonyms: ["cant", "camber"], translations: [{ lang: "es", name: "Spanish", lemma: "orilla" }] },
+          { pos: "v", gloss: "tip laterally", examples: ["the pilot had to bank the aircraft"], synonyms: [], translations: [] },
+        ],
+      };
+    }
+    if (w === "serendipity") {
+      return { word, matched: "serendipity", ipa: "ˌsɛɹənˈdɪpəti", total: 1, senses: [
+        { pos: "n", gloss: "good luck in making unexpected and fortunate discoveries", examples: [], synonyms: [], translations: [{ lang: "es", name: "Spanish", lemma: "serendipia" }] },
+      ] };
+    }
+    return null;
+  },
+  async dictStatus() {
+    return {
+      en: { bytes: 23011328, senses: 206924, synsets: 117659 },
+      packs: mockPacks.map((p) => ({ ...p })),
+      folder: "%LOCALAPPDATA%\\winseek\\dicts",
+    };
+  },
+  async dictInstall(lang) {
+    await sleep(500);
+    const p = mockPacks.find((x) => x.lang === lang);
+    if (p) { p.installed = true; p.local_bytes = p.download_bytes; p.lemmas = lang === "ar" ? 37335 : lang === "es" ? 57639 : 63075; }
+    return this.dictStatus();
+  },
+  async dictRemove(lang) {
+    const p = mockPacks.find((x) => x.lang === lang);
+    if (p) { p.installed = false; p.local_bytes = 0; p.lemmas = 0; }
+    return this.dictStatus();
+  },
+  async dictOpenFolder() {},
   async onOpenStatus() { return () => {}; },
   async onUpdateState() { return () => {}; },
 };
