@@ -861,7 +861,7 @@ function DictionarySection({ backend, onError }: { backend: Backend; onError: (e
           <span className="nums">{en ? "Installed" : "Missing"}</span>
         </Row>
       </Grp>
-      <Grp id="dict-packs" title="Other languages" note="Adds word translations under each English sense. One download per language; after that it works offline.">
+      <Grp id="dict-packs" title="Other languages" note="Adds word translations under each English sense, and answers a word typed in that language. One download per language; after that it works offline.">
         {st?.packs.map((p) => (
           <Row key={p.lang} title={p.name}
                desc={p.installed ? `${fmt(p.lemmas)} translations · ${formatSize(p.local_bytes)} · ${p.license}` : `${formatSize(p.download_bytes)} download · ${p.license}`}>
