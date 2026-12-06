@@ -5337,6 +5337,7 @@ dependencies = [
  "ureq",
  "webview2-com",
  "windows",
+ "winseek-dictnorm",
  "winseek-folder",
  "winseek-ipc",
  "winseek-layout",
@@ -5358,12 +5359,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "winseek-dictnorm"
+version = "0.3.0"
+
+[[package]]
 name = "winseek-dictpack"
 version = "0.3.0"
 dependencies = [
  "quick-xml",
  "rusqlite",
  "sha2 0.11.3",
+ "winseek-dictnorm",
 ]
 
 [[package]]

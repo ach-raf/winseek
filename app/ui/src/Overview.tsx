@@ -260,7 +260,9 @@ function DefinitionCard({ i, sel, d, open, h, onToggle, onWord }: {
       <div className="dhead">
         <span className="dword">{d.word}</span>
         {d.ipa && <span className="dipa">/{d.ipa}/</span>}
-        {!same && <span className="dfrom">from <b>{d.matched}</b></span>}
+        {d.via
+          ? <span className="dfrom">from <b>{d.via.name}</b> · {d.matched}</span>
+          : !same && <span className="dfrom">from <b>{d.matched}</b></span>}
         <span className="dhint">{open ? "Space collapses" : `${d.total} sense${d.total === 1 ? "" : "s"} · Space expands`}</span>
       </div>
       {senses.map((s, j) => (

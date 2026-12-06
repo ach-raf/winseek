@@ -22,12 +22,16 @@ fn main() {
     let mut en = PathBuf::new();
     let mut packs = PathBuf::new();
     let mut langs: Vec<String> = Vec::new();
+    let mut build_en = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--src" => src = PathBuf::from(args.next().expect("--src needs a path")),
             "--en" => en = PathBuf::from(args.next().expect("--en needs a path")),
             "--packs" => packs = PathBuf::from(args.next().expect("--packs needs a dir")),
+            // Rebuilding the English core is the slow half; a pack-only run (a new index, a
+            // fixed lemma join) must not rewrite the bundled dict-en.db.
+            "--no-en" => build_en = false,
             "--langs" => {
                 langs = args
                     .next()
@@ -43,7 +47,7 @@ fn main() {
     if src.as_os_str().is_empty() || en.as_os_str().is_empty() || packs.as_os_str().is_empty() {
         fail("usage: winseek-dictpack --src <dir> --en <dict-en.db> --packs <dir> [--langs arb,es,it]");
     }
-    if let Err(e) = run(&src, &en, &packs, &langs) {
+    if let Err(e) = run(&src, &en, &packs, &langs, build_en) {
         fail(&e);
     }
 }
@@ -57,42 +61,57 @@ fn step(msg: &str) {
     println!("==> {msg}");
 }
 
-fn run(src: &Path, en: &Path, packs: &Path, langs: &[String]) -> Result<(), String> {
-    let mut synsets: Vec<SynsetRow> = Vec::new();
-    let mut senses: HashMap<(String, String), i64> = HashMap::new();
+fn run(
+    src: &Path,
+    en: &Path,
+    packs: &Path,
+    langs: &[String],
+    build_en: bool,
+) -> Result<(), String> {
+    if build_en {
+        let mut synsets: Vec<SynsetRow> = Vec::new();
+        let mut senses: HashMap<(String, String), i64> = HashMap::new();
 
-    // --- WordNet: synsets (glosses, synonyms) and the index files (sense order) ---
-    for (file, _pos) in [
-        ("data.noun", "n"),
-        ("data.verb", "v"),
-        ("data.adj", "a"),
-        ("data.adv", "r"),
-    ] {
-        let path = src.join("dict").join(file);
-        let rows = read_data(&path)?;
-        step(&format!("{file}: {} synsets", rows.len()));
-        synsets.extend(rows);
-    }
-    for (file, pos) in [
-        ("index.noun", "n"),
-        ("index.verb", "v"),
-        ("index.adj", "a"),
-        ("index.adv", "r"),
-    ] {
-        let path = src.join("dict").join(file);
-        let rows = read_index(&path, pos)?;
-        step(&format!("{file}: {} senses", rows.len()));
-        for (word, synset, rank) in rows {
-            senses
-                .entry((word, synset))
-                .and_modify(|r| *r = (*r).min(rank))
-                .or_insert(rank);
+        // --- WordNet: synsets (glosses, synonyms) and the index files (sense order) ---
+        for (file, _pos) in [
+            ("data.noun", "n"),
+            ("data.verb", "v"),
+            ("data.adj", "a"),
+            ("data.adv", "r"),
+        ] {
+            let path = src.join("dict").join(file);
+            let rows = read_data(&path)?;
+            step(&format!("{file}: {} synsets", rows.len()));
+            synsets.extend(rows);
         }
-    }
+        for (file, pos) in [
+            ("index.noun", "n"),
+            ("index.verb", "v"),
+            ("index.adj", "a"),
+            ("index.adv", "r"),
+        ] {
+            let path = src.join("dict").join(file);
+            let rows = read_index(&path, pos)?;
+            step(&format!("{file}: {} senses", rows.len()));
+            for (word, synset, rank) in rows {
+                senses
+                    .entry((word, synset))
+                    .and_modify(|r| *r = (*r).min(rank))
+                    .or_insert(rank);
+            }
+        }
 
-    // --- CMUdict: the IPA under each headword ---
-    let pron = read_cmudict(&src.join("cmudict.dict"))?;
-    step(&format!("cmudict.dict: {} pronunciations", pron.len()));
+        // --- CMUdict: the IPA under each headword ---
+        let pron = read_cmudict(&src.join("cmudict.dict"))?;
+        step(&format!("cmudict.dict: {} pronunciations", pron.len()));
+
+        let mut ids: HashMap<&str, i64> = HashMap::with_capacity(synsets.len());
+        for (i, s) in synsets.iter().enumerate() {
+            ids.insert(s.key.as_str(), (i + 1) as i64);
+        }
+        let bytes = write_en(en, &synsets, &senses, &pron, &ids, langs)?;
+        step(&format!("dict-en.db: {:.1} MB", bytes as f64 / 1_048_576.0));
+    }
 
     // --- OMW: translations keyed by the same synset offsets ---
     let mut translations: HashSet<(String, String, String)> = HashSet::new();
@@ -106,15 +125,8 @@ fn run(src: &Path, en: &Path, packs: &Path, langs: &[String]) -> Result<(), Stri
         translations.extend(rows);
     }
 
-    // --- write the bundled English DB and one downloadable pack per language ---
+    // --- one downloadable pack per language (plus the manifest that pins them) ---
     std::fs::create_dir_all(packs).map_err(|e| format!("create {}: {e}", packs.display()))?;
-    let mut ids: HashMap<&str, i64> = HashMap::with_capacity(synsets.len());
-    for (i, s) in synsets.iter().enumerate() {
-        ids.insert(s.key.as_str(), (i + 1) as i64);
-    }
-
-    let bytes = write_en(en, &synsets, &senses, &pron, &ids, langs)?;
-    step(&format!("dict-en.db: {:.1} MB", bytes as f64 / 1_048_576.0));
 
     for lang in langs {
         let tag = lang_tag(lang);
@@ -272,17 +284,26 @@ fn write_lang(
          PRAGMA synchronous=OFF;
          PRAGMA page_size=8192;
          CREATE TABLE translation (synset TEXT NOT NULL, lemma TEXT NOT NULL,
+                                   lemma_norm TEXT NOT NULL,
                                    PRIMARY KEY (synset, lemma)) WITHOUT ROWID;
-         CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);",
+         CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+         -- Lookups go both ways: the card reads synset -> lemma (the primary key covers that),
+         -- a typed foreign word reads lemma -> synset (the reverse pass in dict.rs). `lemma` is
+         -- what the card shows; `lemma_norm` is winseek-dictnorm's key, so a vocalized Arabic
+         -- lemma answers to the plain word a reader types.
+         CREATE INDEX translation_lemma ON translation(lemma_norm);",
     )
     .map_err(|e| format!("schema: {e}"))?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     {
         let mut st = tx
-            .prepare("INSERT OR IGNORE INTO translation (synset, lemma) VALUES (?1, ?2)")
+            .prepare(
+                "INSERT OR IGNORE INTO translation (synset, lemma, lemma_norm)
+                 VALUES (?1, ?2, ?3)",
+            )
             .map_err(|e| e.to_string())?;
         for (synset, lemma) in rows {
-            st.execute(params![synset, lemma])
+            st.execute(params![synset, lemma, winseek_dictnorm::key(lemma)])
                 .map_err(|e| format!("insert translation {synset}: {e}"))?;
         }
     }

@@ -9,6 +9,7 @@ members = [
     "crates/store",
     "crates/llama",
     "crates/layout",
+    "crates/dictnorm",
     "tools/eval",
     "tools/dictpack",
     "searchd",

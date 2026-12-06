@@ -1411,7 +1411,7 @@ export const mockBackend: Backend = {
     const w = word.trim().toLowerCase();
     if (w === "bank") {
       return {
-        word, matched: "bank", ipa: "bæŋk", total: 6,
+        word, matched: "bank", ipa: "bæŋk", total: 6, via: null,
         senses: [
           { pos: "n", gloss: "a financial institution that accepts deposits and channels the money into lending activities", examples: ["he cashed a check at the bank"], synonyms: ["depository financial institution", "banking concern"],
             translations: [{ lang: "es", name: "Spanish", lemma: "banco" }, { lang: "fr", name: "French", lemma: "banque" }, { lang: "it", name: "Italian", lemma: "banca" }, { lang: "ar", name: "Arabic", lemma: "مصرف" }] },
@@ -1420,8 +1420,16 @@ export const mockBackend: Backend = {
         ],
       };
     }
+    if (w === "كتاب") {
+      // The reverse pass: a pack's own lemma reaches the English senses, and the card names
+      // the pack it was read through.
+      return { word, matched: "book", ipa: null, total: 2, via: { lang: "ar", name: "Arabic" }, senses: [
+        { pos: "n", gloss: "a written work or composition that has been published", examples: ["he wrote a book on chess"], synonyms: ["volume"], translations: [{ lang: "ar", name: "Arabic", lemma: "كتاب" }, { lang: "fr", name: "French", lemma: "livre" }] },
+        { pos: "n", gloss: "a record in which commercial accounts are recorded", examples: [], synonyms: ["ledger"], translations: [] },
+      ] };
+    }
     if (w === "serendipity") {
-      return { word, matched: "serendipity", ipa: "ˌsɛɹənˈdɪpəti", total: 1, senses: [
+      return { word, matched: "serendipity", ipa: "ˌsɛɹənˈdɪpəti", total: 1, via: null, senses: [
         { pos: "n", gloss: "good luck in making unexpected and fortunate discoveries", examples: [], synonyms: [], translations: [{ lang: "es", name: "Spanish", lemma: "serendipia" }] },
       ] };
     }

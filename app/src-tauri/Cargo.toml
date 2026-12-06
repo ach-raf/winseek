@@ -20,6 +20,8 @@ winseek-llama = { path = "../../crates/llama" }
 winseek-layout = { path = "../../crates/layout" }
 # Start-menu watch: the same overlapped ReadDirectoryChangesW watcher searchd uses for FAT drives
 winseek-folder = { path = "../../crates/folder" }
+# Dictionary headword comparison, shared with tools/dictpack (one rule, both sides)
+winseek-dictnorm = { path = "../../crates/dictnorm" }
 sha2 = "0.11"
 # Daily update check (anonymous GET of the public releases list)
 ureq = "3"
