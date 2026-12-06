@@ -2071,6 +2071,9 @@ export default function App({ backend }: { backend: Backend }) {
           setQuery(el.value.slice(0, at) + p + el.value.slice(end));
         }}
         placeholder="Search apps, files and pictures"
+        // Arabic queries read right-to-left, Latin left-to-right: the field follows the first
+        // strong character as you type (and flips back when it is cleared).
+        dir="auto"
         spellCheck={false}
         autoComplete="off"
         autoFocus

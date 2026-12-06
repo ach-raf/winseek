@@ -231,11 +231,20 @@
 .pv .pv-pick .btn.pv-btn { justify-content: flex-start; background: transparent; font-weight: 500; }
 .pv .pv-pick .btn.pv-btn:hover { background: var(--bg3); }
 .pv-parse-panel { display: flex; flex-direction: column; min-height: 0; max-height: 34vh; border-radius: 12px; background: var(--bg2); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
-/* the head wraps: on a narrow pane the Rendered/Plain toggle takes its own line */
+/* The extract panel REPLACES the stage: it is portalled into the stage's own slot, so it takes
+ * the same box (same radius, same ring) and the stage hides while it is open — never a floating
+ * card over the picture. Empty slot = no space taken. */
+.pv-parse-slot { display: none; flex: 1 1 0; min-height: 0; min-width: 0; flex-direction: column; }
+.pv-parse-slot:has(> .pv-parse-panel) { display: flex; }
+.pv-col:has(.pv-parse-slot > .pv-parse-panel) > .pbox { display: none; }
+.pv-parse-slot > .pv-parse-panel { flex: 1 1 0; min-height: 0; max-height: none; }
+/* the head wraps on a narrow pane; the view toggle sits with the title (the panel is now as wide
+ * as the stage, so it no longer needs a full line of its own) and the buttons pin to the end */
 .pv-parse-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: var(--sp-2) 10px 4px var(--sp-4); font-size: 0.78125rem; }
 .pv-parse-head b { font-weight: 600; }
-.pv-parse-head .muted { flex: 1; }
-.pv-parse-head .dseg { order: 10; flex-basis: 100%; }
+.pv-parse-head .muted { flex: none; }
+.pv-parse-head > .pv-btn:first-of-type { margin-left: auto; }
+.pv-parse-head .dseg { margin-left: 4px; }
 .pv-parse-head .dseg button { height: 20px; padding: 0 9px; font-size: 0.71875rem; }
 .pv-parse-panel pre { margin: 0; padding: 4px var(--sp-4) var(--sp-3); overflow: auto; font: 0.75rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--fg); }
 .dl-opt { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -316,6 +325,9 @@
 /* the parser panel's Rendered view */
 .pv-parse-md { overflow: auto; min-height: 0; }
 .pv-parse-md .pv-md { padding-top: 2px; }
+/* query-term marks over rendered Markdown: a soft accent wash that leaves the glyphs (and their
+ * face, size and joins) untouched — a <mark> box changed all three on Arabic */
+::highlight(pv-md-hits) { background-color: color-mix(in oklab, var(--acc) 24%, transparent); }
 
 /* Word documents: real layout (docx-preview) — pages float on the pane's --bg step */
 .pv-docx { position: absolute; inset: 0; overflow: auto; background: var(--bg); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
@@ -331,7 +343,7 @@
  * have everywhere (whyb max-height, crumbs 4-row cap), facts stay the compact wrapping strip,
  * parser tools compress to a 2×2 grid, and Open / Show in folder / Copy path pin to the rail's
  * bottom. overflow-y:auto stays only as the last-resort valve for pathological names.
- * The extract panel opens OVER the stage: reading needs the width, the rail must not scroll. */
+ * The extract panel takes the stage's slot (never the rail, never an overlay), see .pv-parse-slot. */
 @container pv (min-width: 600px) {
   .pv-col { flex-direction: row; align-items: stretch; gap: 12px; max-width: none; }
   .pv-col > .pbox { flex: 1 1 0; min-width: 0; }
@@ -343,7 +355,6 @@
   .pv-rail .pv-parse-bar .btn.pv-btn { height: 26px; padding: 0 6px; font-size: 0.71875rem; justify-content: center; }
   .pv-rail .pv-parse-bar > .btn:only-child { grid-column: 1 / -1; } /* "Install the document parser in Setup" */
   .pv-rail .pv-parse-state { grid-column: 1 / -1; }
-  .pv .pv-parse-panel { position: absolute; z-index: 6; left: var(--sp-4); top: var(--sp-4); bottom: var(--sp-4); right: calc(268px + 12px + var(--sp-4)); max-height: none; box-shadow: var(--pop-shadow), 0 24px 60px -12px rgba(0, 0, 0, .5); }
   .pv-rail .btns { grid-template-columns: 1fr 1fr; gap: 5px; margin-top: auto; }
   .pv-rail .btns .btn.pri { grid-column: 1 / -1; height: 34px; }
   .pv-rail .btns .btn:not(.pri) { height: 32px; padding: 0 8px; font-size: 0.8125rem; }

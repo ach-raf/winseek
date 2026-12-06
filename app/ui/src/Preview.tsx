@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Highlight } from "prism-react-renderer";
@@ -10,7 +11,7 @@ import { Snippet } from "./Semantic";
 import { errText, formatDate, formatSize } from "./format";
 import { makeMatcher, pathKey } from "./fsDelta";
 import { useFsDeltaListener } from "./useFsDelta";
-import { boxesForView, boxRect, clampPage, clampView, codeLanguage, crumbParts, extOf, fenceLanguage, fitScale, isMarkdown, isWordDoc, kindLabel, highlight, markTextNodes, matchRanges, MAX_SCALE, pdfRenderWidth, prettyJson, previewSelectionText, previewTerms, tableLabel, toggleActual, zoomAt, type MdNode, type View } from "./previewLogic";
+import { boxesForView, boxRect, clampPage, clampView, codeLanguage, crumbParts, extOf, fenceLanguage, fitScale, isMarkdown, isWordDoc, kindLabel, highlight, matchRanges, MAX_SCALE, pdfRenderWidth, prettyJson, previewSelectionText, previewTerms, tableLabel, toggleActual, zoomAt, type View } from "./previewLogic";
 import { combos, hint } from "./keymap";
 import { tooltip } from "./Shortcuts";
 import { MediaPlayer } from "./MediaPlayer";
@@ -80,6 +81,9 @@ export function Preview({ backend, hit, query, snippet, start, page, boxes, matc
   // The PDF page being shown (the actions read that page) and whether the optional document parser is installed.
   const [pdfPage, setPdfPage] = useState<number | null>(null);
   const [parser, setParser] = useState<boolean | null>(null);
+  // The stage slot the extract panel is portalled into: the panel takes the stage's exact box,
+  // so it replaces the preview instead of floating over it (see preview.css .pv-parse-slot).
+  const [parseSlot, setParseSlot] = useState<HTMLDivElement | null>(null);
   // Right-click over selected text in the pane -> the copy menu (see CopyMenu).
   const [copyMenu, setCopyMenu] = useState<{ x: number; y: number; text: string } | null>(null);
   const pvRef = useRef<HTMLElement>(null);
@@ -152,6 +156,7 @@ export function Preview({ backend, hit, query, snippet, start, page, boxes, matc
             <div className="pv-msg"><span className="spin" aria-label="Loading" /></div>
           )}
         </div>
+        <div className="pv-parse-slot" ref={setParseSlot} />
         <div className="pv-rail">
           <div className="pv-title">
             <h2 title={hit.name} dir="auto">{hit.name}</h2>
@@ -167,7 +172,7 @@ export function Preview({ backend, hit, query, snippet, start, page, boxes, matc
           {metaInfo && <Meta info={metaInfo} folderSize={hit.is_dir ? hit.size : null} dim={stale} />}
           {metaInfo && parser !== null && (metaInfo.kind === "image" || (metaInfo.kind === "pdf" && metaInfo.pdf?.engine && metaInfo.pdf.pages !== null)) && (
             <ParseBar backend={backend} path={metaInfo.path} available={parser} dim={stale} registerApi={registerApi} query={query}
-                      page={metaInfo.kind === "pdf" ? (pdfPage ?? clampPage(page ?? 1, metaInfo.pdf?.pages ?? null)) : null} />
+                      slot={parseSlot} page={metaInfo.kind === "pdf" ? (pdfPage ?? clampPage(page ?? 1, metaInfo.pdf?.pages ?? null)) : null} />
           )}
           <div className="btns">
             <button className="btn pri" tabIndex={-1} onMouseDown={keep} onClick={onOpen} title={tooltip("preview.open")}>Open <kbd>↵</kbd></button>
@@ -507,8 +512,9 @@ function PdfView({ backend, info, query, page, boxes, onPage, registerApi }: {
 
 // ---- on-demand document parser: extract text, copy a table, copy as Markdown ----------------------------------
 
-function ParseBar({ backend, path, page, available, dim, registerApi, query }: {
+function ParseBar({ backend, path, page, available, dim, registerApi, query, slot }: {
   backend: Backend; path: string; page: number | null; available: boolean; dim?: boolean; registerApi: (patch: Partial<PreviewApi>) => void; query: string;
+  slot: HTMLDivElement | null;
 }) {
   const [doc, setDoc] = useState<ParsedDoc | null>(null);
   const [busy, setBusy] = useState(false);
@@ -611,7 +617,7 @@ function ParseBar({ backend, path, page, available, dim, registerApi, query }: {
           ))}
         </div>
       )}
-      {panel && doc && (
+      {slot && panel && doc && createPortal(
         <div className="pv-parse-panel">
           <div className="pv-parse-head">
             <b>Extracted text</b>
@@ -632,7 +638,8 @@ function ParseBar({ backend, path, page, available, dim, registerApi, query }: {
                 : <div className="pv-md">No text found on this page.</div>}
             </div>
           )}
-        </div>
+        </div>,
+        slot,
       )}
     </div>
   );
@@ -686,20 +693,24 @@ function TextView({ info, query }: { info: PreviewInfo; query: string }) {
   const [mode, setMode] = useState<TextViewMode>("preview");
 
   // Scroll to the first hit (a third of the way down, so some context above it stays visible).
-  // Rich views own real <mark> elements; the plain view aims at the first range of its own
-  // text node (pre.pv-plain). A rich view without a mark (a term split across Prism tokens or
-  // markdown syntax) has no node its raw-content offsets could aim at — it keeps the scroll
-  // position instead of throwing a Range error that would take the whole app down.
+  // Source views paint real <mark> elements; the rendered Markdown and the plain view carry
+  // highlight ranges instead, found over their DOM text nodes. A view with no match keeps the
+  // scroll position at the top instead of throwing a Range error that would take the app down.
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const m = el.querySelector("mark");
     if (m) { el.scrollTop = Math.max(0, (m as HTMLElement).offsetTop - el.clientHeight / 3); return; }
-    const node = el.querySelector("pre.pv-plain")?.firstChild;
-    const r = node && ranges.length > 0 ? plainRange(node, ranges[0]![0], ranges[0]![1]) : null;
+    const mdHost = el.querySelector<HTMLElement>(".pv-md");
+    let r: Range | null = null;
+    if (mdHost) r = mdRanges(mdHost, terms)[0] ?? null;
+    else {
+      const node = el.querySelector("pre.pv-plain")?.firstChild;
+      r = node && ranges.length > 0 ? plainRange(node, ranges[0]![0], ranges[0]![1]) : null;
+    }
     if (!r) { el.scrollTop = 0; return; }
     el.scrollTop = Math.max(0, r.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - el.clientHeight / 3);
-  }, [ranges, mode]);
+  }, [ranges, terms, mode]);
 
   // Register the plain view's hits in the document highlight registry while its <pre> is on
   // screen; a term change swaps ranges without re-rendering a single node. Only the plain view
@@ -749,21 +760,49 @@ function TextView({ info, query }: { info: PreviewInfo; query: string }) {
 
 const REMARK_GFM = [remarkGfm];
 
+/** Every query-term range over the rendered Markdown's text nodes. */
+function mdRanges(host: HTMLElement, terms: string[]): Range[] {
+  const out: Range[] = [];
+  if (terms.length === 0) return out;
+  const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = n.textContent ?? "";
+    if (!text) continue;
+    for (const [s, e] of matchRanges(text, terms).ranges) {
+      const r = document.createRange();
+      r.setStart(n, s);
+      r.setEnd(n, e);
+      out.push(r);
+    }
+  }
+  return out;
+}
+
 /** Formatted Markdown (GFM: tables, task lists, strikethrough, autolinks). Query terms are
- *  marked inside the rendered text — the same segments the source views use, so one highlighter
- *  decides what a hit is everywhere. */
+ *  painted with the Custom Highlight API over the rendered text — the same registry the plain
+ *  view uses — so a match never splits a text node. That matters beyond cosmetics: a <mark>
+ *  wrapper broke Arabic (it re-shapes at the boundary, and bold text fell into a tiny fallback
+ *  Arabic face) and shifted the line box around every hit. Highlight ranges keep the text, the
+ *  face and the layout exactly as written; the tint lives in ::highlight(pv-md-hits). */
 function MdView({ content, terms }: { content: string; terms: string[] }) {
-  // A unified "plugin" is an attacher that RETURNS the tree transformer (the attacher itself runs
-  // once at use-time without a tree). Memoised so a plain re-render never re-parses.
-  const rehypeMarks = useMemo(() => [() => (tree: unknown) => { markTextNodes(tree as MdNode, terms); }], [terms]);
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const host = ref.current;
+    const registry = (CSS as { highlights?: Map<string, unknown> }).highlights;
+    if (!host || !registry) return; // older engine: text stays unmarked, the count chip still reports hits
+    const parts = mdRanges(host, terms);
+    if (parts.length === 0) { registry.delete("pv-md-hits"); return; }
+    registry.set("pv-md-hits", new (window as unknown as { Highlight: new (...r: Range[]) => unknown }).Highlight(...parts));
+    return () => { registry.delete("pv-md-hits"); };
+  }, [content, terms]);
   const components = useMemo<Components>(() => ({
     // <pre> unwraps: fenced code renders its own block through `code` below.
     pre: ({ children }) => <>{children}</>,
     code: (props) => <MdCode {...props} terms={terms} />,
   }), [terms]);
   return (
-    <div className="pv-md">
-      <Markdown remarkPlugins={REMARK_GFM} rehypePlugins={rehypeMarks} components={components}>{content}</Markdown>
+    <div className="pv-md" ref={ref}>
+      <Markdown remarkPlugins={REMARK_GFM} components={components}>{content}</Markdown>
     </div>
   );
 }
