@@ -526,7 +526,7 @@ function Meaning({ backend, t1, models, onPause, onSetup, onError }: {
                 : lifeTotal > 0 ? `Done · ${fmt(lifeTotal)} pages read${pFailed ? ` · ${fmt(pFailed)} failed` : ""}`
                 : m.parser.server.running ? "Loaded" : "Installed"}
             </ModelLine>
-            <ModelLine name="Result refiner" optional
+            <ModelLine name="Result refiner" detail={m.reranker.model_id} optional
                        act={act("reranker", m.reranker.present)} label="Install" settingId="model-reranker" onGet={get("reranker")} onCancel={models.cancel}
                        extra={m.reranker.present ? <RefinerControl backend={backend} r={m.reranker} onChanged={reload} /> : undefined}>
               {m.reranker.present
