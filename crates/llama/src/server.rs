@@ -374,9 +374,10 @@ pub fn wait_healthy(
     alive: &mut dyn FnMut() -> bool,
 ) -> Result<()> {
     let deadline = Instant::now() + timeout;
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(2))
-        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .into();
     loop {
         if !alive() {
             return Err(Error::Spawn(
@@ -385,10 +386,10 @@ pub fn wait_healthy(
         }
         let r = agent
             .get(&format!("{base_url}/health"))
-            .set("Authorization", &format!("Bearer {api_key}"))
+            .header("Authorization", &format!("Bearer {api_key}"))
             .call();
         if let Ok(resp) = r {
-            if resp.status() == 200 {
+            if resp.status().as_u16() == 200 {
                 return Ok(());
             }
         }

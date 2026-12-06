@@ -20,9 +20,9 @@ winseek-llama = { path = "../../crates/llama" }
 winseek-layout = { path = "../../crates/layout" }
 # Start-menu watch: the same overlapped ReadDirectoryChangesW watcher searchd uses for FAT drives
 winseek-folder = { path = "../../crates/folder" }
-sha2 = "0.10"
+sha2 = "0.11"
 # Daily update check (anonymous GET of the public releases list)
-ureq = "2"
+ureq = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",

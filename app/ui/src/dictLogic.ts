@@ -28,7 +28,7 @@ export function dictPhrase(p: Parsed): string | null {
   }
 
   // One word only: letters (any script), plus the apostrophes/hyphens dictionaries use.
-  if (/^[\p{L}\p{M}][\p{L}\p{M}'’\-]*$/u.test(text) && text.replace(/[^\p{L}\p{M}]/gu, "").length >= 2) {
+  if (/^[\p{L}\p{M}][\p{L}\p{M}'’-]*$/u.test(text) && text.replace(/[^\p{L}\p{M}]/gu, "").length >= 2) {
     return text;
   }
   return null;

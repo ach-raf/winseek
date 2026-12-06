@@ -569,14 +569,14 @@ fn page_disk_file(
     page: u32,
     bucket: u32,
 ) -> std::path::PathBuf {
-    use sha2::{Digest, Sha256};
+    use crate::tier1::process::sha256_hex;
     let ns = md
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let h = Sha256::digest(
+    let k = sha256_hex(
         format!(
             "v1|{}|{ns}|{}|p{page}|w{bucket}",
             path.to_lowercase(),
@@ -584,7 +584,6 @@ fn page_disk_file(
         )
         .as_bytes(),
     );
-    let k = format!("{h:x}");
     dir.join(&k[..2]).join(format!("{k}.png"))
 }
 
