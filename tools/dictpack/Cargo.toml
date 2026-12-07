@@ -9,6 +9,11 @@ publish = false
 rusqlite = { version = "0.40", features = ["bundled"] }
 quick-xml = "0.42"
 sha2 = "0.11"
+# Wiktextract ships as one 2.9 GB .jsonl.gz (24.8 GB of JSONL); std has no gzip decoder and
+# the blob is streamed line by line, never extracted.
+flate2 = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
 winseek-dictnorm = { path = "../../crates/dictnorm" }
 # One DDL for the writer and the reader: the pack schema is defined by the engine crate.
 winseek-dict = { path = "../../crates/dict" }

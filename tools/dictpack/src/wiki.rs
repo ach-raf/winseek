@@ -1,0 +1,1262 @@
+//! Language packs from Wiktextract (kaikki.org): the S3 half of `tools/dictpack`.
+//!
+//! One pack per language, schema v3 (`winseek_dict::SCHEMA_SQL`). Two passes feed it:
+//!
+//! 1. `raw-wiktextract-data.jsonl.gz` (the English Wiktionary edition, one blob for every
+//!    language) → English-gloss `sense` rows, IPA, inflected `form` rows, `translation` rows.
+//!    The blob is 24.8 GB of JSONL; it is streamed once and every line whose `lang_code` is in
+//!    the requested set is written straight into that language's pack.
+//! 2. `<lang>-extract.jsonl.gz` (the native edition, when it exists) → same-language `sense`
+//!    rows merged onto the entry by `(norm, pos, headword)`, appended after the English ones.
+//!
+//! OMW synset translations are added per pack where the language has a WordNet.
+//!
+//! No markup reaches the db: [`clean`] turns links, templates, HTML, refs and entities into
+//! plain text, and the unit tests below pin one fixture per markup class.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+
+use flate2::read::MultiGzDecoder;
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::today_iso;
+
+/// Size policy from PRD §5.3: a download pack is capped at 40 MB.
+pub const DEFAULT_MAX_BYTES: u64 = 40 * 1024 * 1024;
+
+pub struct Options {
+    /// `build/dict-src`: holds the wiktextract blobs, `omw-*` dirs and the WordNet files.
+    pub src: PathBuf,
+    /// `app/src-tauri/dicts`.
+    pub packs: PathBuf,
+    /// Language tags (`fr`, `de`, …). English is the bundled WordNet core, never a Wiktextract
+    /// pack.
+    pub langs: Vec<String>,
+    pub max_bytes: u64,
+}
+
+/// What one pack ended up being; the runlog and the manifest are written from this.
+#[derive(Debug, Clone)]
+pub struct PackStat {
+    pub tag: String,
+    pub file: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub entries: u64,
+    pub senses: u64,
+    pub forms: u64,
+    pub translations: u64,
+    pub ipa: u64,
+    pub native: bool,
+    pub trimmed: bool,
+}
+
+pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
+    if opts.langs.is_empty() {
+        return Err("no languages requested".to_string());
+    }
+    std::fs::create_dir_all(&opts.packs)
+        .map_err(|e| format!("create {}: {e}", opts.packs.display()))?;
+
+    let raw = opts.src.join("raw-wiktextract-data.jsonl.gz");
+    if !raw.is_file() {
+        return Err(format!(
+            "{} is missing: run scripts/fetch-dict-data.ps1 -Langs {}\n\
+             (fetch-dict-data.ps1 downloads the Wiktextract blob the packs are built from)",
+            raw.display(),
+            opts.langs.join(",")
+        ));
+    }
+
+    let mut writers: Vec<PackWriter> = Vec::with_capacity(opts.langs.len());
+    for tag in &opts.langs {
+        let path = opts.packs.join(format!("dict-{tag}.db"));
+        writers.push(PackWriter::create(tag, &path)?);
+    }
+
+    // --- pass 1: the English Wiktionary edition, all languages in one stream ---
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for (i, tag) in opts.langs.iter().enumerate() {
+        index.insert(tag.clone(), i);
+    }
+    let mut seen = 0u64;
+    let mut kept = 0u64;
+    let mut unreadable = 0u64;
+    stream_jsonl(&raw, |line| {
+        seen += 1;
+        if seen % 1_000_000 == 0 {
+            eprintln!("    raw: {seen} lines, {kept} kept");
+        }
+        let Some(code) = lang_code(line) else {
+            return Ok(());
+        };
+        let Some(&i) = index.get(code) else {
+            return Ok(());
+        };
+        let parsed: WLine = match serde_json::from_slice(line) {
+            Ok(p) => p,
+            Err(_) => {
+                unreadable += 1;
+                return Ok(());
+            }
+        };
+        kept += 1;
+        writers[i].write_line(&parsed, "en", false)
+    })?;
+    eprintln!("    raw: {seen} lines, {kept} written, {unreadable} unparsable");
+
+    // --- pass 2: native editions, same-language glosses ---
+    for w in writers.iter_mut() {
+        let tag = w.tag.clone();
+        let path = opts.src.join(format!("{tag}-extract.jsonl.gz"));
+        if !path.is_file() {
+            eprintln!("    {tag}: no native edition at {}, English glosses only", path.display());
+            continue;
+        }
+        let mut lines = 0u64;
+        stream_jsonl(&path, |line| {
+            let Some(code) = lang_code(line) else {
+                return Ok(());
+            };
+            if code != tag {
+                return Ok(());
+            }
+            let parsed: WLine = match serde_json::from_slice(line) {
+                Ok(p) => p,
+                Err(_) => return Ok(()),
+            };
+            lines += 1;
+            w.write_line(&parsed, &tag, true)
+        })?;
+        eprintln!("    {tag}: {lines} native edition entries");
+    }
+
+    // --- pass 3: OMW per-language synset translations, where the language has one ---
+    for w in writers.iter_mut() {
+        let omw_code = omw_code_for(&w.tag);
+        let path = opts
+            .src
+            .join(format!("omw-{omw_code}"))
+            .join(format!("omw-{omw_code}.xml"));
+        if !path.is_file() {
+            eprintln!(
+                "    {}: no OMW synset data (omw-{omw_code}); translations come from Wiktextract only",
+                w.tag
+            );
+            continue;
+        }
+        let rows = crate::read_omw(&path, &w.tag)?;
+        eprintln!("    {}: {} OMW synset lemmas", w.tag, rows.len());
+        let tx = w.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        {
+            let mut st = tx
+                .prepare(
+                    "INSERT OR IGNORE INTO synset_translation (synset, lemma, norm)
+                     VALUES (?1, ?2, ?3)",
+                )
+                .map_err(|e| e.to_string())?;
+            for (synset, _, lemma) in &rows {
+                st.execute(params![synset, lemma, winseek_dict::key(lemma)])
+                    .map_err(|e| format!("insert synset_translation {lemma}: {e}"))?;
+            }
+        }
+        tx.commit().map_err(|e| format!("commit OMW {}: {e}", w.tag))?;
+    }
+
+    // --- finish: trim, meta, verify-able counts ---
+    let mut stats = Vec::with_capacity(writers.len());
+    for mut w in writers {
+        stats.push(w.finish(opts.max_bytes)?);
+    }
+    write_manifest(&opts.packs, &stats)?;
+    write_notice(&opts.packs, &stats)?;
+    Ok(stats)
+}
+
+/// Languages whose Wiktextract native edition is merged in. Everything else is English-gloss
+/// only, which `meta.native` records so the catalog can say so.
+fn omw_code_for(tag: &str) -> String {
+    match tag {
+        "zh" => "cmn".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// One pack under construction: its own connection, its own prepared statements.
+struct PackWriter {
+    tag: String,
+    conn: Connection,
+}
+
+impl PackWriter {
+    fn create(tag: &str, path: &Path) -> Result<Self, String> {
+        if path.exists() {
+            std::fs::remove_file(path).map_err(|e| format!("remove {}: {e}", path.display()))?;
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        }
+        let conn = Connection::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+        conn.execute_batch(
+            "PRAGMA page_size = 8192;
+             PRAGMA journal_mode = OFF;
+             PRAGMA synchronous = OFF;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -16000;",
+        )
+        .map_err(|e| format!("pragmas {}: {e}", path.display()))?;
+        conn.execute_batch(winseek_dict::SCHEMA_SQL)
+            .map_err(|e| format!("schema {}: {e}", path.display()))?;
+        conn.execute_batch("BEGIN")
+            .map_err(|e| format!("begin {}: {e}", path.display()))?;
+        eprintln!("    {tag}: building {}", path.display());
+        Ok(Self {
+            tag: tag.to_string(),
+            conn,
+        })
+    }
+
+    /// Write one Wiktextract object. `gloss_lang` is `en` for the English edition and the pack
+    /// tag for a native edition; native senses therefore land after the English ones, which is
+    /// the printed order the card shows.
+    fn write_line(&self, line: &WLine, gloss_lang: &str, native: bool) -> Result<(), String> {
+        let headword = line.word.trim();
+        if headword.is_empty() || headword.chars().count() > 80 {
+            return Ok(());
+        }
+        let pos = map_pos(line.pos.as_deref());
+        let ipa = pick_ipa(line.sounds.as_deref());
+        let id = self.entry_id(headword, &pos, ipa.as_deref())?;
+
+        let mut sense_ords = 0i64;
+        if let Some(senses) = &line.senses {
+            for sense in senses {
+                let gloss = sense
+                    .glosses
+                    .as_ref()
+                    .and_then(|g| g.first())
+                    .map(|g| clean(g))
+                    .unwrap_or_default();
+                if gloss.is_empty() {
+                    continue;
+                }
+                let tags = sense
+                    .tags
+                    .as_ref()
+                    .map(|t| {
+                        t.iter()
+                            .map(|s| clean(s))
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                let examples = examples_text(sense.examples.as_deref());
+                if self.add_sense(id, &gloss, gloss_lang, &tags, &examples)? {
+                    sense_ords += 1;
+                }
+                self.add_translations(id, sense.translations.as_deref())?;
+                self.add_related(id, sense.synonyms.as_deref(), "synonym")?;
+                self.add_related(id, sense.antonyms.as_deref(), "antonym")?;
+            }
+        }
+        if sense_ords == 0 && !native {
+            // An entry with no sense is a stub; keep only when the native pass may fill it.
+            let keep = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sense WHERE entry_id = ?1)",
+                [id],
+                |r| r.get::<_, i64>(0),
+            );
+            if matches!(keep, Ok(0)) {
+                // Still keep the entry: its forms/translations answer lookups.
+            }
+        }
+
+        if let Some(forms) = &line.forms {
+            for f in forms {
+                let Some(form) = f.form.as_deref() else {
+                    continue;
+                };
+                let form = form.trim();
+                if form.is_empty() || form == headword {
+                    continue;
+                }
+                let norm = winseek_dict::key(form);
+                if norm.is_empty() || norm == winseek_dict::key(headword) {
+                    continue;
+                }
+                self.conn
+                    .prepare_cached(
+                        "INSERT INTO form (norm, entry_id, display)
+                         SELECT ?1, ?2, ?3
+                         WHERE NOT EXISTS (SELECT 1 FROM form WHERE norm = ?1 AND entry_id = ?2)",
+                    )
+                    .and_then(|mut st| st.execute(params![norm, id, form]))
+                    .map_err(|e| format!("form {form}: {e}"))?;
+            }
+        }
+        self.add_translations(id, line.translations.as_deref())?;
+        self.add_related(id, line.synonyms.as_deref(), "synonym")?;
+        self.add_related(id, line.antonyms.as_deref(), "antonym")?;
+        Ok(())
+    }
+
+    fn entry_id(&self, headword: &str, pos: &str, ipa: Option<&str>) -> Result<i64, String> {
+        let norm = winseek_dict::key(headword);
+        self.conn
+            .prepare_cached(
+                "INSERT INTO entry (headword, norm, pos, ipa, freq) VALUES (?1, ?2, ?3, ?4, 0)
+                 ON CONFLICT(norm, pos, headword)
+                 DO UPDATE SET ipa = COALESCE(entry.ipa, excluded.ipa)
+                 RETURNING id",
+            )
+            .and_then(|mut st| st.query_row(params![headword, norm, pos, ipa], |r| r.get(0)))
+            .map_err(|e| format!("entry {headword}: {e}"))
+    }
+
+    /// Append one sense row. Returns false when the identical gloss already exists (the same
+    /// entry is emitted once per etymology) so a re-parse cannot pile up duplicates.
+    fn add_sense(
+        &self,
+        entry_id: i64,
+        gloss: &str,
+        gloss_lang: &str,
+        tags: &str,
+        examples: &str,
+    ) -> Result<bool, String> {
+        let exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sense WHERE entry_id = ?1 AND gloss = ?2 AND gloss_lang = ?3)",
+                params![entry_id, gloss, gloss_lang],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("sense check: {e}"))?;
+        if exists != 0 {
+            return Ok(false);
+        }
+        let ord: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(ord) + 1, 0) FROM sense WHERE entry_id = ?1",
+                [entry_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("next ord: {e}"))?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO sense (entry_id, ord, gloss, gloss_lang, tags, examples, synset)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+            )
+            .and_then(|mut st| st.execute(params![entry_id, ord, gloss, gloss_lang, tags, examples]))
+            .map_err(|e| format!("sense {gloss}: {e}"))?;
+        Ok(true)
+    }
+
+    fn add_translations(
+        &self,
+        entry_id: i64,
+        rows: Option<&[WTrans]>,
+    ) -> Result<(), String> {
+        let Some(rows) = rows else {
+            return Ok(());
+        };
+        for t in rows {
+            let Some(word) = t.word.as_deref().map(str::trim).filter(|w| !w.is_empty()) else {
+                continue;
+            };
+            let Some(code) = t.lang_code.as_deref().filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            if code == self.tag {
+                continue;
+            }
+            let norm = winseek_dict::key(word);
+            if norm.is_empty() {
+                continue;
+            }
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO translation (entry_id, target_lang, lemma, norm)
+                     SELECT ?1, ?2, ?3, ?4
+                     WHERE NOT EXISTS (SELECT 1 FROM translation
+                                       WHERE entry_id = ?1 AND target_lang = ?2 AND lemma = ?3)",
+                )
+                .and_then(|mut st| st.execute(params![entry_id, code, word, norm]))
+                .map_err(|e| format!("translation {word}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn add_related(
+        &self,
+        entry_id: i64,
+        rows: Option<&[WRel]>,
+        kind: &str,
+    ) -> Result<(), String> {
+        let Some(rows) = rows else {
+            return Ok(());
+        };
+        for r in rows {
+            let Some(word) = r.word.as_deref().map(str::trim).filter(|w| !w.is_empty()) else {
+                continue;
+            };
+            // `lang_code` is absent on the older lines; a row that names another language is
+            // not a same-language synonym of this entry.
+            if r.lang_code.as_deref().is_some_and(|c| c != self.tag) {
+                continue;
+            }
+            let norm = winseek_dict::key(word);
+            if norm.is_empty() {
+                continue;
+            }
+            self.conn
+                .prepare_cached(
+                    "INSERT INTO related (entry_id, kind, lemma, norm)
+                     SELECT ?1, ?2, ?3, ?4
+                     WHERE NOT EXISTS (SELECT 1 FROM related
+                                       WHERE entry_id = ?1 AND kind = ?2 AND lemma = ?3)",
+                )
+                .and_then(|mut st| st.execute(params![entry_id, kind, word, norm]))
+                .map_err(|e| format!("related {word}: {e}"))?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, max_bytes: u64) -> Result<PackStat, String> {
+        self.conn
+            .execute_batch("COMMIT")
+            .map_err(|e| format!("commit {}: {e}", self.tag))?;
+
+        let native: bool = self
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sense WHERE gloss_lang <> 'en')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("native check: {e}"))?;
+
+        let mut trimmed = false;
+        let mut bytes = file_bytes(&self.pack_path())?;
+        if bytes > max_bytes {
+            trimmed = true;
+            self.trim_to(max_bytes, bytes)?;
+        }
+
+        self.conn
+            .execute_batch("VACUUM; ANALYZE;")
+            .map_err(|e| format!("vacuum {}: {e}", self.tag))?;
+        bytes = file_bytes(&self.pack_path())?;
+
+        let (entries, senses, forms, translations, ipa) = counts(&self.conn)?;
+        let fields = [
+            ("schema", winseek_dict::SCHEMA_VERSION.to_string()),
+            ("schema_version", winseek_dict::SCHEMA_VERSION.to_string()),
+            ("lang", self.tag.clone()),
+            ("name", language_name(&self.tag).to_string()),
+            ("kind", "language".to_string()),
+            (
+                "source",
+                if native {
+                    format!(
+                        "Wiktionary (Wiktextract) + {} Wiktionary",
+                        language_name(&self.tag)
+                    )
+                } else {
+                    "Wiktionary (Wiktextract)".to_string()
+                },
+            ),
+            ("source_url", "https://kaikki.org/dictionary/".to_string()),
+            ("license", "CC BY-SA 3.0".to_string()),
+            (
+                "license_text",
+                "Wiktionary data is licensed CC BY-SA 3.0 and GFDL. Extracted with \
+                 Wiktextract (https://github.com/tatuylonen/wiktextract); downloaded from \
+                 https://kaikki.org/. Open Multilingual WordNet 1.4 lemmas are added where \
+                 the language has a WordNet (per-wordnet licences, see \
+                 https://omwn.org/)."
+                    .to_string(),
+            ),
+            ("built", today_iso()),
+            ("entries", entries.to_string()),
+            ("senses", senses.to_string()),
+            ("forms", forms.to_string()),
+            ("native", if native { "1" } else { "0" }.to_string()),
+            ("trimmed", if trimmed { "1" } else { "0" }.to_string()),
+        ];
+        for (k, v) in fields {
+            self.conn
+                .execute("INSERT INTO meta (k, v) VALUES (?1, ?2)", params![k, v])
+                .map_err(|e| format!("meta {k}: {e}"))?;
+        }
+
+        let path = self.pack_path();
+        let sha256 = sha256_file(&path)?;
+        eprintln!(
+            "    {}: {} entries, {} senses, {} forms, {} translations, {:.1} MB{}",
+            self.tag,
+            entries,
+            senses,
+            forms,
+            translations,
+            bytes as f64 / 1_048_576.0,
+            if trimmed { " (trimmed)" } else { "" }
+        );
+        Ok(PackStat {
+            tag: self.tag.clone(),
+            file: format!("dict-{}.db", self.tag),
+            bytes,
+            sha256,
+            entries,
+            senses,
+            forms,
+            translations,
+            ipa,
+            native,
+            trimmed,
+        })
+    }
+
+    fn pack_path(&self) -> PathBuf {
+        PathBuf::from(
+            self.conn
+                .path()
+                .expect("a PackWriter always opens a file path"),
+        )
+    }
+
+    /// 40 MB cap: keep the entries that carry the most information (a translation first, then
+    /// most senses), drop the rest, vacuum, and shrink again if the file is still over.
+    fn trim_to(&mut self, max_bytes: u64, bytes: u64) -> Result<u64, String> {
+        let (entries, ..) = counts(&self.conn)?;
+        let mut keep = ((entries as f64) * (max_bytes as f64) / (bytes as f64) * 0.92) as u64;
+        if keep == 0 {
+            keep = 1;
+        }
+        loop {
+            let target = keep.max(1);
+            self.conn
+                .execute_batch("DROP TABLE IF EXISTS keep; CREATE TEMP TABLE keep (id INTEGER PRIMARY KEY);")
+                .map_err(|e| format!("keep table: {e}"))?;
+            self.conn
+                .execute(
+                    "INSERT INTO keep
+                     SELECT e.id FROM entry e
+                     LEFT JOIN (SELECT entry_id, COUNT(*) c FROM sense GROUP BY entry_id) s
+                            ON s.entry_id = e.id
+                     LEFT JOIN (SELECT entry_id, COUNT(*) c FROM translation GROUP BY entry_id) t
+                            ON t.entry_id = e.id
+                     ORDER BY (COALESCE(t.c, 0) > 0) DESC,
+                              COALESCE(s.c, 0) DESC,
+                              length(e.headword) ASC,
+                              e.id ASC
+                     LIMIT ?1",
+                    [target as i64],
+                )
+                .map_err(|e| format!("keep: {e}"))?;
+            for table in ["sense", "form", "translation", "related"] {
+                self.conn
+                    .execute_batch(&format!(
+                        "DELETE FROM {table} WHERE entry_id NOT IN (SELECT id FROM keep);"
+                    ))
+                    .map_err(|e| format!("trim {table}: {e}"))?;
+            }
+            self.conn
+                .execute_batch("DELETE FROM entry WHERE id NOT IN (SELECT id FROM keep);")
+                .map_err(|e| format!("trim entry: {e}"))?;
+            self.conn
+                .execute_batch("VACUUM;")
+                .map_err(|e| format!("vacuum after trim: {e}"))?;
+            let now = file_bytes(&self.pack_path())?;
+            let left: u64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM entry", [], |r| {
+                    r.get::<_, i64>(0).map(|n| n as u64)
+                })
+                .map_err(|e| format!("count after trim: {e}"))?;
+            eprintln!(
+                "    {}: trimmed to {left} entries (target {target}), {:.1} MB",
+                self.tag,
+                now as f64 / 1_048_576.0
+            );
+            if now <= max_bytes {
+                return Ok(now);
+            }
+            let next = (left as f64 * max_bytes as f64 / now as f64 * 0.95) as u64;
+            if next >= left || next == 0 {
+                return Ok(now);
+            }
+            keep = next;
+        }
+    }
+}
+
+fn counts(conn: &Connection) -> Result<(u64, u64, u64, u64, u64), String> {
+    let one = |sql: &str| -> Result<u64, String> {
+        conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+            .map(|n| n as u64)
+            .map_err(|e| format!("count: {e}"))
+    };
+    Ok((
+        one("SELECT COUNT(*) FROM entry")?,
+        one("SELECT COUNT(*) FROM sense")?,
+        one("SELECT COUNT(*) FROM form")?,
+        one("SELECT COUNT(*) FROM translation")?,
+        one("SELECT COUNT(*) FROM entry WHERE ipa IS NOT NULL AND ipa <> ''")?,
+    ))
+}
+
+fn file_bytes(path: &Path) -> Result<u64, String> {
+    std::fs::metadata(path)
+        .map(|m| m.len())
+        .map_err(|e| format!("stat {}: {e}", path.display()))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut f = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn language_name(tag: &str) -> &'static str {
+    match tag {
+        "ar" => "Arabic",
+        "de" => "German",
+        "es" => "Spanish",
+        "fr" => "French",
+        "it" => "Italian",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "nl" => "Dutch",
+        "pl" => "Polish",
+        "pt" => "Portuguese",
+        "ru" => "Russian",
+        "zh" => "Chinese",
+        _ => "Language",
+    }
+}
+
+/// `manifest.json` v2: the catalog the app bakes in. Every row pins the file it offers.
+fn write_manifest(dir: &Path, stats: &[PackStat]) -> Result<(), String> {
+    let mut rows: Vec<String> = Vec::new();
+    let mut sorted: Vec<&PackStat> = stats.iter().collect();
+    sorted.sort_by(|a, b| a.tag.cmp(&b.tag));
+    for s in sorted {
+        rows.push(format!(
+            "    {{\"lang\":\"{}\",\"name\":\"{}\",\"kind\":\"language\",\"schema\":\"3\",\
+             \"file\":\"{}\",\"bytes\":{},\"sha256\":\"{}\",\"license\":\"CC BY-SA 3.0\",\
+             \"source\":\"Wiktionary (Wiktextract)\",\"native\":{}}}",
+            s.tag,
+            language_name(&s.tag),
+            s.file,
+            s.bytes,
+            s.sha256,
+            s.native
+        ));
+    }
+    let body = format!(
+        "{{\n  \"version\": 2,\n  \"packs\": [\n{}\n  ]\n}}\n",
+        rows.join(",\n")
+    );
+    let path = dir.join("manifest.json");
+    std::fs::write(&path, body).map_err(|e| format!("write {}: {e}", path.display()))?;
+    eprintln!("    manifest.json: {} packs", stats.len());
+    Ok(())
+}
+
+fn write_notice(dir: &Path, stats: &[PackStat]) -> Result<(), String> {
+    let langs: Vec<&str> = stats.iter().map(|s| s.tag.as_str()).collect();
+    let text = format!(
+        "winseek dictionary data\n\
+         ======================\n\n\
+         Definitions, pronunciations, inflected forms and translations: Wiktionary, via\n\
+         Wiktextract (https://github.com/tatuylonen/wiktextract), kaikki.org extracts.\n\
+           Text is licensed Creative Commons Attribution-ShareAlike 3.0 and GFDL.\n\
+           Attribution: Wiktionary contributors, https://www.wiktionary.org/\n\n\
+         English core: Princeton WordNet 3.0 (Princeton WordNet License) and the CMU\n\
+         Pronouncing Dictionary (BSD-style).\n\n\
+         Synset translations: Open Multilingual WordNet 1.4 (https://omwn.org/), per-wordnet\n\
+         licences; the full text travels in each pack's `meta.license_text`.\n\n\
+         Packs in this build: {}\n\n\
+         This data is not code: the packs keep the licences above while the winseek\n\
+         application itself remains MIT-licensed.\n",
+        langs.join(", ")
+    );
+    let path = dir.join("dict-NOTICE.txt");
+    std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wiktextract JSONL
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct WLine {
+    #[serde(default)]
+    word: String,
+    #[serde(default)]
+    pos: Option<String>,
+    #[serde(default)]
+    senses: Option<Vec<WSense>>,
+    #[serde(default)]
+    sounds: Option<Vec<WSound>>,
+    #[serde(default)]
+    forms: Option<Vec<WForm>>,
+    #[serde(default)]
+    translations: Option<Vec<WTrans>>,
+    #[serde(default)]
+    synonyms: Option<Vec<WRel>>,
+    #[serde(default)]
+    antonyms: Option<Vec<WRel>>,
+}
+
+#[derive(Deserialize)]
+struct WSense {
+    #[serde(default)]
+    glosses: Option<Vec<String>>,
+    #[serde(default)]
+    examples: Option<Vec<WExample>>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+    #[serde(default)]
+    translations: Option<Vec<WTrans>>,
+    #[serde(default)]
+    synonyms: Option<Vec<WRel>>,
+    #[serde(default)]
+    antonyms: Option<Vec<WRel>>,
+}
+
+#[derive(Deserialize)]
+struct WExample {
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WSound {
+    #[serde(default)]
+    ipa: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WForm {
+    #[serde(default)]
+    form: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WTrans {
+    #[serde(default)]
+    word: Option<String>,
+    #[serde(default)]
+    lang_code: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WRel {
+    #[serde(default)]
+    word: Option<String>,
+    #[serde(default)]
+    lang_code: Option<String>,
+}
+
+/// Wiktextract part of speech → the pack's four-way split plus `other`.
+fn map_pos(pos: Option<&str>) -> String {
+    match pos.unwrap_or("") {
+        "noun" | "name" | "proper noun" => "n",
+        "verb" => "v",
+        "adj" | "adjective" => "a",
+        "adv" | "adverb" => "r",
+        _ => "other",
+    }
+    .to_string()
+}
+
+/// Phonemic (`/…/`) beats phonetic (`[…]`) when both are present: it is what a dictionary
+/// headword shows.
+fn pick_ipa(sounds: Option<&[WSound]>) -> Option<String> {
+    let mut phonetic: Option<String> = None;
+    for s in sounds.unwrap_or_default() {
+        let Some(ipa) = s.ipa.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if ipa.starts_with('/') {
+            return Some(ipa.to_string());
+        }
+        phonetic.get_or_insert_with(|| ipa.to_string());
+    }
+    phonetic
+}
+
+fn examples_text(examples: Option<&[WExample]>) -> String {
+    examples
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| e.text.as_deref())
+        .map(|t| clean(t))
+        .filter(|t| !t.is_empty())
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Read a `.jsonl.gz` line by line without holding the file in memory.
+fn stream_jsonl<F>(path: &Path, mut f: F) -> Result<(), String>
+where
+    F: FnMut(&[u8]) -> Result<(), String>,
+{
+    let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut dec = BufReader::with_capacity(1 << 20, MultiGzDecoder::new(file));
+    let mut buf: Vec<u8> = Vec::with_capacity(1 << 16);
+    loop {
+        buf.clear();
+        let n = dec
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| format!("read {}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+            buf.pop();
+        }
+        if buf.is_empty() {
+            continue;
+        }
+        f(&buf)?;
+    }
+    Ok(())
+}
+
+/// The top-level `lang_code` of a JSONL line, without parsing the whole object.
+fn lang_code(line: &[u8]) -> Option<&str> {
+    const MARK: &[u8] = b"\"lang_code\":\"";
+    let at = line.windows(MARK.len()).position(|w| w == MARK)? + MARK.len();
+    let end = line[at..].iter().position(|b| *b == b'"')? + at;
+    std::str::from_utf8(&line[at..end]).ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Markup
+// ---------------------------------------------------------------------------------------------
+
+/// Wikitext/HTML → plain text. Deterministic and conservative: anything it cannot read is
+/// dropped rather than shown as `{{…}}` residue.
+pub fn clean(input: &str) -> String {
+    let mut s = decode_entities(input);
+
+    // <ref>…</ref> and any other tag: keep the text between, drop the markup.
+    s = drop_tag_blocks(&s, "ref");
+    s = drop_tag_blocks(&s, "sup");
+    s = drop_tag_blocks(&s, "small");
+    s = strip_html(&s);
+
+    // Templates, innermost first. A triple brace is a parameter reference (`{{{1}}}`): treat it
+    // as a template so the braces cannot survive into the db.
+    s = s.replace("{{{", "{{").replace("}}}", "}}");
+    loop {
+        let Some(open) = s.find("{{") else { break };
+        let Some(close) = matching_template(&s[open + 2..]).map(|i| i + open + 2) else {
+            s.truncate(open);
+            break;
+        };
+        let inner = s[open + 2..close].to_string();
+        let replacement = template_text(&inner);
+        s.replace_range(open..close + 2, &replacement);
+    }
+
+    // Wiki links, innermost first: [[a|b]] → b, [[a]] → a.
+    loop {
+        let Some(open) = s.find("[[") else { break };
+        let Some(close) = s[open + 2..].find("]]").map(|i| i + open + 2) else {
+            s.truncate(open);
+            break;
+        };
+        let inner = s[open + 2..close].to_string();
+        let text = inner.rsplit('|').next().unwrap_or(&inner).to_string();
+        let text = text.split('#').next().unwrap_or(&text).trim().to_string();
+        s.replace_range(open..close + 2, &text);
+    }
+
+    // Bold/italic markers and stray braces left by a malformed template.
+    for marker in ["'''''", "'''", "''", "{{{", "}}}"] {
+        s = s.replace(marker, "");
+    }
+
+    let mut out = String::with_capacity(s.len());
+    let mut last_space = false;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !last_space && !out.is_empty() {
+                out.push(' ');
+            }
+            last_space = true;
+            continue;
+        }
+        last_space = false;
+        out.push(ch);
+    }
+    out.trim().trim_end_matches([';', ',']).trim().to_string()
+}
+
+/// Index of the `}}` closing a template whose body starts at `body` (after `{{`).
+fn matching_template(body: &str) -> Option<usize> {
+    let bytes = body.as_bytes();
+    let mut depth = 1usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'}' && bytes[i + 1] == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A template body → the text a dictionary reader wants. Known text templates (`{{l|fr|chat}}`,
+/// `{{m|en|cat}}`) keep the word; labels keep their words in parentheses; everything else is
+/// dropped, which is how unknown `{{…}}` residue stays out of the pack.
+fn template_text(inner: &str) -> String {
+    let parts = split_top_level(inner);
+    let name = parts
+        .first()
+        .map(|p| p.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let args: Vec<&str> = parts
+        .iter()
+        .skip(1)
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty() && !p.contains('='))
+        .collect();
+    match name.as_str() {
+        "l" | "m" | "t" | "tt" | "link" | "mention" | "alter" | "i" | "w" | "l-self" => {
+            // {{l|fr|chat|gloss}} → the word, not the language or the gloss.
+            args.get(1).copied().unwrap_or("").to_string()
+        }
+        "q" | "qualifier" | "label" | "lb" | "context" | "non-gloss definition" | "n-g" => {
+            // {{lb|fr|slang}} names the language first; only the label is text.
+            let mut words: Vec<&str> = args.clone();
+            if words.len() > 1 && is_lang_code(words[0]) {
+                words.remove(0);
+            }
+            if words.is_empty() {
+                String::new()
+            } else {
+                format!("({})", words.join(", "))
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+/// `fr`, `en`, `cmn`: the language argument inside a label template.
+fn is_lang_code(s: &str) -> bool {
+    (2..=3).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+/// Split `a|b|c` at top-level `|` (nested `{{…}}`/`[[…]]` do not split).
+fn split_top_level(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut braces = 0usize;
+    let mut brackets = 0usize;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' if chars.peek() == Some(&'{') => {
+                braces += 1;
+                cur.push('{');
+                cur.push('{');
+                chars.next();
+            }
+            '}' if chars.peek() == Some(&'}') && braces > 0 => {
+                braces -= 1;
+                cur.push('}');
+                cur.push('}');
+                chars.next();
+            }
+            '[' if chars.peek() == Some(&'[') => {
+                brackets += 1;
+                cur.push('[');
+                cur.push('[');
+                chars.next();
+            }
+            ']' if chars.peek() == Some(&']') && brackets > 0 => {
+                brackets -= 1;
+                cur.push(']');
+                cur.push(']');
+                chars.next();
+            }
+            '|' if braces == 0 && brackets == 0 => out.push(std::mem::take(&mut cur)),
+            other => cur.push(other),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Drop a paired tag and its content (`<ref>…</ref>`), keeping what follows.
+fn drop_tag_blocks(s: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find(&open) {
+        out.push_str(&rest[..i]);
+        match rest[i..].find(&close) {
+            Some(j) => rest = &rest[i + j + close.len()..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let Some(end) = tail.find(';').filter(|e| *e <= 10) else {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        };
+        let entity = &tail[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" | "#39" => Some('\''),
+            "nbsp" => Some(' '),
+            "mdash" => Some('—'),
+            "ndash" => Some('–'),
+            "hellip" => Some('…'),
+            other => other
+                .strip_prefix('#')
+                .and_then(|n| {
+                    if let Some(hex) = n.strip_prefix('x') {
+                        u32::from_str_radix(hex, 16).ok()
+                    } else {
+                        n.parse::<u32>().ok()
+                    }
+                })
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => out.push(c),
+            None => out.push_str(&tail[..end + 1]),
+        }
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_strip_to_their_display_text() {
+        assert_eq!(clean("a [[cat]]"), "a cat");
+        assert_eq!(clean("a [[chat|cat]]"), "a cat");
+        assert_eq!(clean("[[cheval#French|horse]]"), "horse");
+    }
+
+    #[test]
+    fn text_templates_keep_the_word_and_drop_the_rest() {
+        assert_eq!(clean("{{l|fr|chat}}"), "chat");
+        assert_eq!(clean("{{m|en|cat}}"), "cat");
+        assert_eq!(clean("{{l|fr|chat|gloss=cat}}"), "chat");
+        assert_eq!(clean("{{t|es|gato}}"), "gato");
+    }
+
+    #[test]
+    fn unknown_templates_leave_no_residue() {
+        assert_eq!(clean("of or relating to {{misc|foo|bar}} horses"), "of or relating to horses");
+        assert_eq!(clean("{{unclosed"), "");
+        assert_eq!(clean("{{{x|y}}}"), "");
+    }
+
+    #[test]
+    fn labels_become_parenthetical_text() {
+        assert_eq!(clean("{{q|informal}} a cat"), "(informal) a cat");
+        assert_eq!(clean("{{lb|fr|slang}} money"), "(slang) money");
+    }
+
+    #[test]
+    fn html_refs_and_entities_are_removed() {
+        assert_eq!(clean("a cat<ref name=\"x\">source</ref>"), "a cat");
+        assert_eq!(clean("fish &amp; chips"), "fish & chips");
+        assert_eq!(clean("&quot;quoted&quot;"), "\"quoted\"");
+        assert_eq!(clean("a&nbsp;b"), "a b");
+        assert_eq!(clean("a <b>bold</b> word"), "a bold word");
+    }
+
+    #[test]
+    fn italics_and_stray_braces_are_removed() {
+        assert_eq!(clean("''chat''"), "chat");
+        assert_eq!(clean("'''very''' good"), "very good");
+        assert_eq!(clean("a } stray"), "a } stray");
+    }
+
+    #[test]
+    fn whitespace_collapses_and_trailing_punctuation_goes() {
+        assert_eq!(clean("  a   cat ,  "), "a cat");
+        assert_eq!(clean("a\ncat"), "a cat");
+    }
+
+    #[test]
+    fn language_codes_come_from_the_top_level_field() {
+        let line = br#"{"word":"chat","lang":"French","lang_code":"fr","pos":"noun"}"#;
+        assert_eq!(lang_code(line), Some("fr"));
+        assert_eq!(lang_code(br#"{"word":"x"}"#), None);
+    }
+
+    #[test]
+    fn pos_maps_to_the_four_way_split() {
+        assert_eq!(map_pos(Some("noun")), "n");
+        assert_eq!(map_pos(Some("verb")), "v");
+        assert_eq!(map_pos(Some("adj")), "a");
+        assert_eq!(map_pos(Some("adv")), "r");
+        assert_eq!(map_pos(Some("phrase")), "other");
+        assert_eq!(map_pos(None), "other");
+    }
+
+    #[test]
+    fn phonemic_ipa_wins_over_phonetic() {
+        let sounds = vec![
+            WSound { ipa: Some("[ʃa]".into()) },
+            WSound { ipa: Some("/ʃa/".into()) },
+        ];
+        assert_eq!(pick_ipa(Some(&sounds)), Some("/ʃa/".into()));
+    }
+
+    /// The whole pipeline on a fixture: two gzipped JSONL sources in, one schema-v3 pack out,
+    /// queried through the engine the app uses. No network, no 2.9 GB blob.
+    #[test]
+    fn a_fixture_build_produces_a_pack_the_engine_answers_from() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let dir = std::env::temp_dir().join(format!("winseek-dictpack-wiki-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        let packs = dir.join("packs");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(
+            concat!(
+                r#"{"word":"chat","lang":"French","lang_code":"fr","pos":"noun","senses":[{"glosses":["cat"],"tags":["animal"],"examples":[{"text":"Le [[chat]] dort."}]}],"sounds":[{"ipa":"[ʃa]"},{"ipa":"/ʃa/"}],"forms":[{"form":"chats"}],"translations":[{"word":"cat","lang_code":"en"}],"synonyms":[{"word":"matou"}]}"#,
+                "\n",
+                r#"{"word":"cheval","lang":"French","lang_code":"fr","pos":"noun","senses":[{"glosses":["horse"]}],"forms":[{"form":"chevaux"}]}"#,
+                "\n",
+                r#"{"word":"Gift","lang":"German","lang_code":"de","pos":"noun","senses":[{"glosses":["poison"]}]}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(src.join("raw-wiktextract-data.jsonl.gz"), gz.finish().unwrap()).unwrap();
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(
+            concat!(
+                r#"{"word":"chat","lang":"Français","lang_code":"fr","pos":"noun","senses":[{"glosses":["Petit félin domestique {{l|fr|apprivoisé}}."]}]}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(src.join("fr-extract.jsonl.gz"), gz.finish().unwrap()).unwrap();
+
+        let stats = build(&Options {
+            src: src.clone(),
+            packs: packs.clone(),
+            langs: vec!["fr".to_string()],
+            max_bytes: DEFAULT_MAX_BYTES,
+        })
+        .expect("build the fixture pack");
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].tag, "fr");
+        assert_eq!(stats[0].entries, 2, "only the French entries become a French pack");
+        assert!(stats[0].native, "the native edition contributed a gloss");
+
+        let info = winseek_dict::schema::check_file(&packs.join("dict-fr.db")).unwrap();
+        assert_eq!(info.lang, "fr");
+        assert_eq!(info.schema, "3");
+        assert_eq!(info.entries, 2);
+
+        let engine = winseek_dict::Engine::open(&packs, &dir.join("no-builtin.db"));
+        let hit = engine.lookup("chat");
+        assert_eq!(hit.sources.len(), 1, "the pack answers");
+        let entry = &hit.sources[0].entries[0];
+        assert_eq!(entry.ipa.as_deref(), Some("/ʃa/"));
+        assert_eq!(entry.senses[0].gloss, "cat");
+        assert!(
+            entry.senses.iter().any(|s| s.gloss.contains("Petit félin")),
+            "native gloss merged after the English one: {:?}",
+            entry.senses.iter().map(|s| &s.gloss).collect::<Vec<_>>()
+        );
+        assert!(entry.translations.iter().any(|t| t.lemma == "cat"));
+
+        let inflected = engine.lookup("chats");
+        assert!(inflected.sources[0].via_form.as_deref() == Some("chats"));
+        let past = engine.lookup("chevaux");
+        assert_eq!(past.sources[0].entries[0].headword, "cheval");
+
+        let manifest = std::fs::read_to_string(packs.join("manifest.json")).unwrap();
+        assert!(manifest.contains("\"version\": 2"), "{manifest}");
+        assert!(manifest.contains("\"lang\":\"fr\""), "{manifest}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
