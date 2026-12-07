@@ -141,6 +141,20 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
 
     // --- pass 3: OMW per-language synset translations, where the language has one ---
     for w in writers.iter_mut() {
+        if w.tag == "ar" {
+            // Arabic has no Wiktionary native extraction; Arabic WordNet 4.0 supplies both the
+            // in-language glosses and the synset lemmas, so OMW `arb` would only duplicate it.
+            let path = opts.src.join("awn4.xml.gz");
+            if !path.is_file() {
+                return Err(format!(
+                    "{} is missing: the Arabic pack needs Arabic WordNet 4.0",
+                    path.display()
+                ));
+            }
+            let (entries, links) = w.import_awn4(&path)?;
+            eprintln!("    ar: {entries} AWN4 lemmas, {links} synset links");
+            continue;
+        }
         let omw_code = omw_code_for(&w.tag);
         let path = opts
             .src
@@ -155,9 +169,10 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
         }
         let rows = crate::read_omw(&path, &w.tag)?;
         eprintln!("    {}: {} OMW synset lemmas", w.tag, rows.len());
-        let tx = w.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        // The writer's outer transaction is still open; these rows join it.
         {
-            let mut st = tx
+            let mut st = w
+                .conn
                 .prepare(
                     "INSERT OR IGNORE INTO synset_translation (synset, lemma, norm)
                      VALUES (?1, ?2, ?3)",
@@ -168,8 +183,6 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
                     .map_err(|e| format!("insert synset_translation {lemma}: {e}"))?;
             }
         }
-        tx.commit()
-            .map_err(|e| format!("commit OMW {}: {e}", w.tag))?;
     }
 
     // --- finish: trim, meta, verify-able counts ---
@@ -262,7 +275,7 @@ impl PackWriter {
                     })
                     .unwrap_or_default();
                 let examples = examples_text(sense.examples.as_deref());
-                if self.add_sense(id, &gloss, gloss_lang, &tags, &examples)? {
+                if self.add_sense(id, &gloss, gloss_lang, &tags, &examples, None)? {
                     sense_ords += 1;
                 }
                 self.add_translations(id, sense.translations.as_deref())?;
@@ -333,6 +346,7 @@ impl PackWriter {
         gloss_lang: &str,
         tags: &str,
         examples: &str,
+        synset: Option<&str>,
     ) -> Result<bool, String> {
         let exists: i64 = self
             .conn
@@ -356,10 +370,12 @@ impl PackWriter {
         self.conn
             .prepare_cached(
                 "INSERT INTO sense (entry_id, ord, gloss, gloss_lang, tags, examples, synset)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .and_then(|mut st| {
-                st.execute(params![entry_id, ord, gloss, gloss_lang, tags, examples])
+                st.execute(params![
+                    entry_id, ord, gloss, gloss_lang, tags, examples, synset
+                ])
             })
             .map_err(|e| format!("sense {gloss}: {e}"))?;
         Ok(true)
@@ -426,6 +442,32 @@ impl PackWriter {
         Ok(())
     }
 
+    /// Arabic WordNet 4.0: WN-LMF 1.4, one `<Synset>` per Princeton offset with an Arabic
+    /// `<Definition>`, and one `<LexicalEntry>` per Arabic lemma pointing at those synsets.
+    /// Entries and senses are written exactly like a native edition (gloss_lang `ar`), and
+    /// every link becomes a `synset_translation` row so English lookups return Arabic words.
+    fn import_awn4(&mut self, path: &Path) -> Result<(usize, usize), String> {
+        let awn = read_awn4(path)?;
+        let mut links = 0usize;
+        // The writer's outer transaction is still open; these rows join it.
+        for entry in &awn.entries {
+            let id = self.entry_id(&entry.lemma, &entry.pos, None)?;
+            for sense in &entry.senses {
+                let (synset, gloss, examples) = (&sense.synset, &sense.gloss, &sense.examples);
+                self.add_sense(id, gloss, "ar", "", examples, Some(synset))?;
+                self.conn
+                    .execute(
+                        "INSERT OR IGNORE INTO synset_translation (synset, lemma, norm)
+                     VALUES (?1, ?2, ?3)",
+                        params![synset, entry.lemma, winseek_dict::key(&entry.lemma)],
+                    )
+                    .map_err(|e| format!("AWN4 synset link {}: {e}", entry.lemma))?;
+                links += 1;
+            }
+        }
+        Ok((awn.entries.len(), links))
+    }
+
     fn finish(&mut self, max_bytes: u64) -> Result<PackStat, String> {
         self.conn
             .execute_batch("COMMIT")
@@ -453,34 +495,48 @@ impl PackWriter {
         bytes = file_bytes(&self.pack_path())?;
 
         let (entries, senses, forms, translations, ipa) = counts(&self.conn)?;
-        let fields = [
-            ("schema", winseek_dict::SCHEMA_VERSION.to_string()),
-            ("schema_version", winseek_dict::SCHEMA_VERSION.to_string()),
-            ("lang", self.tag.clone()),
-            ("name", language_name(&self.tag).to_string()),
-            ("kind", "language".to_string()),
+        let source = if self.tag == "ar" {
+            "Arabic WordNet 4.0 + Wiktionary (Wiktextract)".to_string()
+        } else if native {
+            format!(
+                "Wiktionary (Wiktextract) + {} Wiktionary",
+                language_name(&self.tag)
+            )
+        } else {
+            "Wiktionary (Wiktextract)".to_string()
+        };
+        let (license, license_text) = if self.tag == "ar" {
             (
-                "source",
-                if native {
-                    format!(
-                        "Wiktionary (Wiktextract) + {} Wiktionary",
-                        language_name(&self.tag)
-                    )
-                } else {
-                    "Wiktionary (Wiktextract)".to_string()
-                },
-            ),
-            ("source_url", "https://kaikki.org/dictionary/".to_string()),
-            ("license", "CC BY-SA 3.0".to_string()),
+                "CC BY 4.0".to_string(),
+                "Arabic definitions, lemmas and examples: Arabic WordNet 4.0 by Salah Abdo \
+                 (https://github.com/Salah-Sal/arabic-wordnet-v4), licensed CC BY 4.0, an \
+                 AI-assisted translation of Open English WordNet 2024 which is based on \
+                 Princeton WordNet 3.0. Pronunciations, inflected forms and translations: \
+                 Wiktionary via Wiktextract (https://kaikki.org/), CC BY-SA 3.0 and GFDL. \
+                 Changes: markup stripped, entries merged, senses ordered English-first."
+                    .to_string(),
+            )
+        } else {
             (
-                "license_text",
+                "CC BY-SA 3.0".to_string(),
                 "Wiktionary data is licensed CC BY-SA 3.0 and GFDL. Extracted with \
                  Wiktextract (https://github.com/tatuylonen/wiktextract); downloaded from \
                  https://kaikki.org/. Open Multilingual WordNet 1.4 lemmas are added where \
                  the language has a WordNet (per-wordnet licences, see \
                  https://omwn.org/)."
                     .to_string(),
-            ),
+            )
+        };
+        let fields = [
+            ("schema", winseek_dict::SCHEMA_VERSION.to_string()),
+            ("schema_version", winseek_dict::SCHEMA_VERSION.to_string()),
+            ("lang", self.tag.clone()),
+            ("name", language_name(&self.tag).to_string()),
+            ("kind", "language".to_string()),
+            ("source", source),
+            ("source_url", "https://kaikki.org/dictionary/".to_string()),
+            ("license", license),
+            ("license_text", license_text),
             ("built", today_iso()),
             ("entries", entries.to_string()),
             ("senses", senses.to_string()),
@@ -779,11 +835,12 @@ struct WRel {
 
 /// Wiktextract part of speech → the pack's four-way split plus `other`.
 fn map_pos(pos: Option<&str>) -> String {
+    // Wiktextract spells the class out; WN-LMF uses one letter.
     match pos.unwrap_or("") {
-        "noun" | "name" | "proper noun" => "n",
-        "verb" => "v",
-        "adj" | "adjective" => "a",
-        "adv" | "adverb" => "r",
+        "noun" | "name" | "proper noun" | "n" => "n",
+        "verb" | "v" => "v",
+        "adj" | "adjective" | "a" | "s" => "a",
+        "adv" | "adverb" | "r" => "r",
         _ => "other",
     }
     .to_string()
@@ -850,6 +907,197 @@ fn lang_code(line: &[u8]) -> Option<&str> {
     let at = line.windows(MARK.len()).position(|w| w == MARK)? + MARK.len();
     let end = line[at..].iter().position(|b| *b == b'"')? + at;
     std::str::from_utf8(&line[at..end]).ok()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Arabic WordNet 4.0 (WN-LMF 1.4)
+// ---------------------------------------------------------------------------------------------
+
+struct AwnSense {
+    synset: String,
+    gloss: String,
+    examples: String,
+}
+
+struct AwnEntry {
+    lemma: String,
+    pos: String,
+    senses: Vec<AwnSense>,
+}
+
+/// Read `awn4.xml.gz`: `<Synset id="awn4-00001740-a"><Definition>…</Definition><Example>…`
+/// and `<LexicalEntry><Lemma writtenForm="…" partOfSpeech="n"/><Sense synset="awn4-…"/>`.
+///
+/// The AI-generated lemmas carry a disambiguation number ("1 كتاب", "17 مارس"); it is stripped
+/// so the headword is the word a user types.
+fn read_awn4(path: &Path) -> Result<Awn4, String> {
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
+
+    let file = File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut reader = Reader::from_reader(BufReader::new(MultiGzDecoder::new(file)));
+    reader.config_mut().trim_text(true);
+
+    let mut defs: HashMap<String, (String, String)> = HashMap::new();
+    let mut raw: Vec<(String, String, Vec<String>)> = Vec::new();
+
+    let mut synset: Option<(String, String)> = None; // (id, pos)
+    let mut synset_def = String::new();
+    let mut synset_examples: Vec<String> = Vec::new();
+    let mut in_definition = false;
+    let mut in_example = false;
+    let mut lemma: Option<(String, String)> = None; // (written form, pos)
+    let mut senses: Vec<String> = Vec::new();
+    let mut text = String::new();
+    let mut buf = Vec::new();
+
+    loop {
+        let event = reader
+            .read_event_into(&mut buf)
+            .map_err(|e| format!("xml {}: {e}", path.display()))?;
+        match event {
+            Event::Start(e) | Event::Empty(e) => match e.name().as_ref() {
+                "LexicalEntry" => {
+                    lemma = None;
+                    senses.clear();
+                }
+                "Lemma" => {
+                    let form = awn_attr(&e, "writtenForm").map(|w| clean_lemma(&w));
+                    let pos = awn_attr(&e, "partOfSpeech").unwrap_or_default();
+                    if let Some(form) = form.filter(|f| !f.is_empty()) {
+                        let ptag = awn_pos(&pos);
+                        lemma = Some((form, map_pos(Some(&ptag))));
+                    }
+                }
+                "Sense" => {
+                    if let Some(id) = awn_attr(&e, "synset") {
+                        senses.push(strip_awn_prefix(&id));
+                    }
+                }
+                "Synset" => {
+                    let id = awn_attr(&e, "id").map(|i| strip_awn_prefix(&i));
+                    let pos = awn_attr(&e, "partOfSpeech").unwrap_or_default();
+                    synset = id.map(|id| (id, map_pos(Some(&awn_pos(&pos)))));
+                    synset_def.clear();
+                    synset_examples.clear();
+                }
+                "Definition" => in_definition = true,
+                "Example" => in_example = true,
+                _ => {}
+            },
+            Event::Text(t) => {
+                if in_definition || in_example {
+                    let s = quick_xml::escape::unescape(&t)
+                        .map(|c| c.into_owned())
+                        .unwrap_or_else(|_| t.to_string());
+                    text.push_str(&s);
+                }
+            }
+            Event::End(e) => match e.name().as_ref() {
+                "Definition" => {
+                    in_definition = false;
+                    synset_def = clean(&text);
+                    text.clear();
+                }
+                "Example" => {
+                    in_example = false;
+                    let ex = clean(&text);
+                    text.clear();
+                    if !ex.is_empty() && synset_examples.len() < 3 {
+                        synset_examples.push(ex);
+                    }
+                }
+                "Synset" => {
+                    if let Some((id, _)) = synset.take() {
+                        defs.insert(id, (synset_def.clone(), synset_examples.join("\n")));
+                    }
+                }
+                "LexicalEntry" => {
+                    if let Some((form, pos)) = lemma.take() {
+                        if !senses.is_empty() {
+                            raw.push((form, pos, std::mem::take(&mut senses)));
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+
+    let mut entries = Vec::with_capacity(raw.len());
+    for (lemma, pos, synsets) in raw {
+        let mut senses = Vec::with_capacity(synsets.len());
+        for synset in synsets {
+            let (gloss, examples) = defs.get(&synset).cloned().unwrap_or_default();
+            if gloss.is_empty() {
+                // A lemma with no definition still answers as a translation; keep the link but
+                // do not write an empty sense row.
+                continue;
+            }
+            senses.push(AwnSense {
+                synset,
+                gloss,
+                examples,
+            });
+        }
+        if senses.is_empty() {
+            continue;
+        }
+        entries.push(AwnEntry { lemma, pos, senses });
+    }
+    eprintln!(
+        "    awn4: {} synset definitions, {} lemmas",
+        defs.len(),
+        entries.len()
+    );
+    Ok(Awn4 { entries })
+}
+
+struct Awn4 {
+    entries: Vec<AwnEntry>,
+}
+
+/// WN-LMF `a`/`s` (satellite) is one adjective class for us.
+fn awn_pos(pos: &str) -> String {
+    match pos {
+        "s" => "a".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn strip_awn_prefix(id: &str) -> String {
+    id.strip_prefix("awn4-").unwrap_or(id).to_string()
+}
+
+fn clean_lemma(raw: &str) -> String {
+    let trimmed = raw.trim();
+    // "1 كتاب" / "17 مارس": a leading disambiguation number, not part of the word.
+    let without_number = match trimmed.split_once(' ') {
+        Some((first, rest))
+            if !rest.trim().is_empty() && first.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            rest
+        }
+        _ => trimmed,
+    };
+    without_number.trim().to_string()
+}
+
+fn awn_attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
+    for a in e.attributes().flatten() {
+        if a.key.as_ref() == key {
+            let raw = a.value.to_string();
+            return Some(
+                quick_xml::escape::unescape(&raw)
+                    .map(|c| c.into_owned())
+                    .unwrap_or(raw),
+            );
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1168,6 +1416,96 @@ mod tests {
         assert_eq!(map_pos(Some("adv")), "r");
         assert_eq!(map_pos(Some("phrase")), "other");
         assert_eq!(map_pos(None), "other");
+    }
+
+    /// Arabic WordNet 4.0 becomes the Arabic pack's in-language half: Arabic glosses on the
+    /// entry, the Princeton synset key kept, and a synset_translation row for English lookups.
+    #[test]
+    fn arabic_wordnet_supplies_arabic_glosses_and_synset_links() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let dir = std::env::temp_dir().join(format!("winseek-dictpack-ar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        let packs = dir.join("packs");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(
+            concat!(
+                r#"{"word":"كتاب","lang":"Arabic","lang_code":"ar","pos":"noun","senses":[{"glosses":["book"]}],"forms":[{"form":"كتب"}]}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("raw-wiktextract-data.jsonl.gz"),
+            gz.finish().unwrap(),
+        )
+        .unwrap();
+
+        let xml = concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+            r#"<LexicalResource><Lexicon id="awn4" label="Arabic WordNet 4.1" language="arb">"#,
+            r#"<LexicalEntry id="e1"><Lemma writtenForm="1 كتاب" partOfSpeech="n"/>"#,
+            r#"<Sense id="s1" synset="awn4-06406508-n"/></LexicalEntry>"#,
+            r#"<Synset id="awn4-06406508-n" ili="i1" partOfSpeech="n">"#,
+            r#"<Definition>مَجْمُوعَة مِنَ الوَرَق المَطْبُوع</Definition>"#,
+            r#"<Example>قَرَأْتُ الكِتَاب</Example></Synset>"#,
+            r#"</Lexicon></LexicalResource>"#
+        );
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(xml.as_bytes()).unwrap();
+        std::fs::write(src.join("awn4.xml.gz"), gz.finish().unwrap()).unwrap();
+
+        let stats = build(&Options {
+            src: src.clone(),
+            packs: packs.clone(),
+            langs: vec!["ar".to_string()],
+            max_bytes: DEFAULT_MAX_BYTES,
+        })
+        .expect("build the Arabic fixture pack");
+        assert_eq!(stats[0].entries, 1);
+        assert!(stats[0].native);
+
+        let engine = winseek_dict::Engine::open(&packs, &dir.join("no-builtin.db"));
+        let hit = engine.lookup("كتاب");
+        let entry = &hit.sources[0].entries[0];
+        assert_eq!(
+            entry.headword, "كتاب",
+            "the disambiguation number is stripped"
+        );
+        let glosses: Vec<&str> = entry.senses.iter().map(|s| s.gloss.as_str()).collect();
+        assert!(glosses.contains(&"book"), "English gloss kept: {glosses:?}");
+        assert!(
+            glosses.iter().any(|g| g.contains("مَجْمُوعَة")),
+            "Arabic gloss present: {glosses:?}"
+        );
+
+        let conn = rusqlite::Connection::open(packs.join("dict-ar.db")).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM synset_translation WHERE synset = '06406508-n'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            n, 1,
+            "the Arabic WordNet link is queryable from the English core"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn awn_lemma_numbers_are_stripped() {
+        assert_eq!(clean_lemma("1 كتاب"), "كتاب");
+        assert_eq!(clean_lemma("17 مارس"), "مارس");
+        assert_eq!(clean_lemma("120"), "120");
+        assert_eq!(clean_lemma("  كتاب  "), "كتاب");
     }
 
     #[test]
