@@ -4,7 +4,7 @@ import { PicTile, type PicTileEvents } from "./PicTile";
 import { gridMetrics, type GridMetrics } from "./gridLogic";
 import { compress } from "./sparseGrid";
 import { extOf } from "./previewLogic";
-import type { Backend, Definition, Hit, LaunchHit, LaunchItem } from "./types";
+import type { Backend, DictResult, Hit, LaunchHit, LaunchItem } from "./types";
 import type { OvItem, OvSection, SectionId } from "./overviewLogic";
 import { Hint } from "./Hint";
 import { gridKey, matchPct, nicePath, reasonOf, secAt, secSize } from "./overviewLogic";
@@ -246,24 +246,31 @@ const WaitTile = memo(function WaitTile({ i, sel, g }: { i: number; sel: boolean
 /** WordNet parts of speech as the labels a reader expects. */
 const POS_NAME: Record<string, string> = { n: "noun", v: "verb", a: "adjective", s: "adjective", r: "adverb" };
 
-/** The dictionary entry: a compact two-sense card that expands (Space / click) to every sense,
- *  its examples, clickable synonyms, and the translations from installed language packs. */
+/** The dictionary entry: the first source with a hit, as a compact two-sense card that expands
+ *  (Space / click) to every sense, its examples, clickable related words, and the translations
+ *  the other installed sources know. The full-window All view is S5. */
 function DefinitionCard({ i, sel, d, open, h, onToggle, onWord }: {
-  i: number; sel: boolean; d: Definition; open: boolean; h: ItemHandlers;
+  i: number; sel: boolean; d: DictResult; open: boolean; h: ItemHandlers;
   onToggle?: () => void; onWord?: (word: string) => void;
 }) {
-  const senses = open ? d.senses : d.senses.slice(0, 2);
-  const same = d.matched.trim().toLowerCase() === d.word.trim().toLowerCase();
+  const hit = d.sources[0];
+  if (!hit) return null;
+  const entries = hit.entries;
+  const first = entries[0];
+  const all = entries.flatMap((e) => e.senses.map((s) => ({ pos: e.pos, gloss: s.gloss, examples: s.examples })));
+  const senses = open ? all : all.slice(0, 2);
+  const chip = hit.kind === "builtin" ? hit.name : `${hit.name} · ${hit.lang}`;
+  const related = [...new Set(entries.flatMap((e) => e.related.map((r) => r.lemma)))];
+  const translations = [...new Map(entries.flatMap((e) => e.translations).map((t) => [t.target_lang + "\u0000" + t.lemma, t])).values()];
   return (
     <div className={"defn" + (sel ? " sel" : "")} role="option" aria-selected={sel} aria-label={`Definition: ${d.word}`} data-sel={sel ? "1" : undefined} data-i={i}
          onClick={() => { h.onSelect(i); onToggle?.(); }} onContextMenu={(e) => e.preventDefault()}>
       <div className="dhead">
         <span className="dword">{d.word}</span>
-        {d.ipa && <span className="dipa">/{d.ipa}/</span>}
-        {d.via
-          ? <span className="dfrom">from <b>{d.via.name}</b> · {d.matched}</span>
-          : !same && <span className="dfrom">from <b>{d.matched}</b></span>}
-        <span className="dhint">{open ? "Space collapses" : `${d.total} sense${d.total === 1 ? "" : "s"} · Space expands`}</span>
+        {first?.ipa && <span className="dipa">/{first.ipa}/</span>}
+        <span className="dfrom">{chip}</span>
+        {hit.via_form && <span className="dfrom">{hit.via_form} → <b>{first?.headword}</b></span>}
+        <span className="dhint">{open ? "Space collapses" : `${all.length} sense${all.length === 1 ? "" : "s"} · Space expands`}</span>
       </div>
       {senses.map((s, j) => (
         <div className="dsense" key={j}>
@@ -271,19 +278,19 @@ function DefinitionCard({ i, sel, d, open, h, onToggle, onWord }: {
           <div className="dmain">
             <p className="dgloss">{s.gloss}</p>
             {open && s.examples.map((ex, k) => <p className="dex" key={k}>“{ex}”</p>)}
-            {open && s.synonyms.length > 0 && (
-              <p className="dsyn">Also: {s.synonyms.map((w) => (
-                <button key={w} tabIndex={-1} title={`Look up “${w}”`} onMouseDown={(e) => e.preventDefault()}
-                        onClick={(e) => { e.stopPropagation(); onWord?.(w); }}>{w}</button>
-              ))}</p>
-            )}
-            {open && s.translations.length > 0 && (
-              <p className="dtr">{s.translations.map((t) => <span key={t.lang + t.lemma}><i>{t.lang}</i>{t.lemma}</span>)}</p>
-            )}
           </div>
         </div>
       ))}
-      {!open && d.senses.length > 2 && <div className="dmore">+{d.senses.length - 2} more sense{d.senses.length - 2 === 1 ? "" : "s"} · click or Space</div>}
+      {open && related.length > 0 && (
+        <p className="dsyn">Also: {related.map((w) => (
+          <button key={w} tabIndex={-1} title={`Look up “${w}”`} onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => { e.stopPropagation(); onWord?.(w); }}>{w}</button>
+        ))}</p>
+      )}
+      {open && translations.length > 0 && (
+        <p className="dtr">{translations.map((t) => <span key={t.target_lang + t.lemma}><i>{t.target_lang}</i>{t.lemma}</span>)}</p>
+      )}
+      {!open && all.length > 2 && <div className="dmore">+{all.length - 2} more sense{all.length - 2 === 1 ? "" : "s"} · click or Space</div>}
     </div>
   );
 }

@@ -1,11 +1,11 @@
 import { Fragment, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Backend, Definition, DriveSpace, Filter, FsDelta, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, ServiceState, Sort } from "./types";
+import type { Backend, DictResult, DriveSpace, Filter, FsDelta, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, ServiceState, Sort } from "./types";
 import { SearchGuide } from "./SearchGuide";
 import { backspaceDropsChip, hasRanges, kindScope, nameQuery, parseQuery, rangeClause } from "./filters";
 import { partQuery, wordQuery } from "./pictureRank";
 import { usePicChunks } from "./usePicChunks";
 import { pathQueryFromPaste } from "./pathNorm";
-import { definitionText, dictPhrase } from "./dictLogic";
+import { definitionText, dictPhrase, dictHasHit } from "./dictLogic";
 import { fitMenuRect } from "./popupLogic";
 import { previewSelectionText } from "./previewLogic";
 import { fendCalc, preloadFend } from "./fend";
@@ -499,14 +499,14 @@ export default function App({ backend }: { backend: Backend }) {
     () => (settingsScope || expand || drive || effFilter !== "all" ? null : dictPhrase(parsed)),
     [parsed, settingsScope, expand, drive, effFilter],
   );
-  const [defn, setDefn] = useState<Definition | null>(null);
+  const [defn, setDefn] = useState<DictResult | null>(null);
   const [defOpen, setDefOpen] = useState(false);
   useEffect(() => {
     if (!dictQuery) { setDefn(null); setDefOpen(false); return; }
     let dead = false;
     const t = window.setTimeout(() => {
       backend.dictLookup(dictQuery)
-        .then((d) => { if (!dead) { setDefn(d); setDefOpen(false); } })
+        .then((d) => { if (!dead) { setDefn(dictHasHit(d) ? d : null); setDefOpen(false); } })
         .catch((e: unknown) => { if (!dead) { setDefn(null); console.warn("winseek: dictionary lookup failed", e); } });
     }, 120);
     return () => { dead = true; window.clearTimeout(t); };

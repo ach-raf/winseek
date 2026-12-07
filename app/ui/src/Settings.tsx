@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, DictStatus, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
 import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
 import { refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
@@ -838,42 +838,54 @@ export type { SettingsSection };
 
 /** General first, engine next, add-ons, diagnostics last (the known order); Ctrl+1..8 follow it. */
 
-/** Offline dictionary packs. English is part of the app; the other languages are one small
- *  download each (Settings is where people expect dictionaries to be managed, like
- *  Dictionary.app's list of sources). */
+/** Offline dictionary sources. English is part of the app (WordNet + CMUdict); every other
+ *  language is one download, managed here the way Dictionary.app manages its sources. A pack
+ *  from an older schema shows `Update`: it is never opened, so it cannot answer half-right.
+ *  Enable toggles and drag-reorder arrive with the full card pass (S4). */
 function DictionarySection({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
-  const [st, setSt] = useState<DictStatus | null>(null);
+  const [cat, setCat] = useState<Catalog | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  useEffect(() => { backend.dictStatus().then(setSt).catch(onError); }, [backend, onError]);
+  useEffect(() => { backend.dictCatalog().then(setCat).catch(onError); }, [backend, onError]);
   const install = (lang: string) => {
     setBusy(lang);
-    backend.dictInstall(lang).then(setSt).catch(onError).finally(() => setBusy(null));
+    backend.dictInstall(lang).then(setCat).catch(onError).finally(() => setBusy(null));
   };
   const remove = (lang: string) => {
     setBusy(lang);
-    backend.dictRemove(lang).then(setSt).catch(onError).finally(() => setBusy(null));
+    backend.dictRemove(lang).then(setCat).catch(onError).finally(() => setBusy(null));
   };
-  const en = st?.en;
+  const builtin = (cat?.sources ?? []).filter((s) => s.kind === "builtin");
+  const languages = (cat?.sources ?? []).filter((s) => s.kind !== "builtin");
+  const size = (p: SourceRow) => (p.bytes ? formatSize(p.bytes) : formatSize(p.download_bytes));
   return (
     <>
       <Grp id="dict-en" title="English" note="Built in. Definitions, examples and pronunciation work with no connection.">
-        <Row title="English dictionary" desc={en ? `${fmt(en.senses)} senses from ${fmt(en.synsets)} WordNet entries · ${formatSize(en.bytes)}` : "Not available in this install"}>
-          <span className="nums">{en ? "Installed" : "Missing"}</span>
-        </Row>
-      </Grp>
-      <Grp id="dict-packs" title="Other languages" note="Adds word translations under each English sense, and answers a word typed in that language. One download per language; after that it works offline.">
-        {st?.packs.map((p) => (
-          <Row key={p.lang} title={p.name}
-               desc={p.installed ? `${fmt(p.lemmas)} translations · ${formatSize(p.local_bytes)} · ${p.license}` : `${formatSize(p.download_bytes)} download · ${p.license}`}>
-            {p.installed
-              ? <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.lang)} disabled={busy !== null} />
-              : <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{busy === p.lang ? "Downloading…" : "Download"}</button>}
+        {builtin.map((p) => (
+          <Row key={p.lang} title={p.name} desc={`${size(p)} · ${p.license}`}>
+            <span className="nums">{p.state === "installed" ? "Installed" : "Update"}</span>
           </Row>
         ))}
-        {!st && <Row title="Language packs" desc="Reading installed dictionaries…"><span /></Row>}
+        {!cat && <Row title="English dictionary" desc="Reading installed dictionaries…"><span /></Row>}
+        {cat && builtin.length === 0 && <Row title="English dictionary" desc="Not available in this install"><span className="nums">Missing</span></Row>}
+      </Grp>
+      <Grp id="dict-packs" title="Other languages" note="Each language is one download, then works offline: definitions in that language, plus its words for every English sense. A pack from an older build shows Update.">
+        {languages.map((p) => (
+          <Row key={p.lang} title={p.name}
+               desc={p.state === "installed" ? `${size(p)} · ${p.license} · ${p.source}` : p.state === "update" ? `Update needed: file is schema ${p.schema || "?"}, this build reads ${cat?.schema} · ${p.license}` : `${size(p)} download · ${p.license}`}>
+            {p.state === "installed"
+              ? <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.lang)} disabled={busy !== null} />
+              : p.state === "update"
+                ? (p.download_bytes > 0
+                    ? <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{busy === p.lang ? "Downloading…" : "Update"}</button>
+                    : <span className="nums" title="No build of this pack is published for this version yet">Update</span>)
+                : <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{busy === p.lang ? "Downloading…" : "Download"}</button>}
+          </Row>
+        ))}
+        {!cat && <Row title="Language packs" desc="Reading installed dictionaries…"><span /></Row>}
+        {cat && languages.length === 0 && <Row title="Language packs" desc="No language packs are installed or offered by this build."><span /></Row>}
       </Grp>
       <Grp id="dict-folder" title="Storage" note="Packs are ordinary files here. You can also drop dict-<lang>.db in yourself.">
-        <Row title="Dictionary folder" desc={st?.folder ?? ""}>
+        <Row title="Dictionary folder" desc={cat?.folder ?? ""}>
           <button className="gbtn" onClick={() => void backend.dictOpenFolder().catch(onError)}>Open</button>
         </Row>
       </Grp>

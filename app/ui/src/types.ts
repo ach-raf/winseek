@@ -563,39 +563,76 @@ export interface NearState {
   error: string | null;
 }
 
-/** One translation lemma for a sense, from a language pack the user installed in Settings. */
-export interface DictTranslation { lang: string; name: string; lemma: string }
-/** One WordNet sense behind a definition card. */
-export interface DictSense { pos: string; gloss: string; examples: string[]; synonyms: string[]; translations: DictTranslation[] }
-/** What the dictionary knows about the typed word. */
-export interface Definition {
-  /** As the user typed it. */
-  word: string;
-  /** The headword that matched after lemmatizing ("ran" -> "run"). */
-  matched: string;
+/** One sense of an entry. `gloss_lang` names the language the definition itself is written in. */
+export interface DictSense {
+  ord: number;
+  gloss: string;
+  gloss_lang: string;
+  tags: string;
+  examples: string[];
+  synset: string | null;
+}
+/** A same-language synonym / antonym / derived word. */
+export interface DictRelated { kind: string; lemma: string }
+/** A lemma in another language (word-aligned translation row). */
+export interface DictTranslation { target_lang: string; lemma: string }
+/** One headword + part of speech inside a source. */
+export interface DictEntry {
+  headword: string;
+  pos: string;
   ipa: string | null;
   senses: DictSense[];
-  /** Senses there are in all; `senses` may stop earlier. */
-  total: number;
-  /** Set when the typed word was a language pack's own lemma (French, Arabic, …), so the
-   *  English senses were reached through that pack rather than by an English headword. */
-  via: { lang: string; name: string } | null;
+  related: DictRelated[];
+  translations: DictTranslation[];
 }
-/** A downloadable translation pack (Settings › Dictionary). */
-export interface DictPackInfo {
+/** One dictionary source's answer. `via_form` is set when an inflected form matched
+ *  ("chevaux" -> "cheval"). */
+export interface SourceHit {
   lang: string;
   name: string;
+  kind: string;
+  source: string;
   license: string;
-  download_bytes: number;
-  installed: boolean;
-  local_bytes: number;
-  lemmas: number;
+  via_form: string | null;
+  entries: DictEntry[];
 }
-export interface DictStatus {
-  /** The bundled English core; null when it is missing from the install. */
-  en: { bytes: number; senses: number; synsets: number } | null;
-  packs: DictPackInfo[];
+/** A "did you mean" word when no source has a hit. */
+export interface DictSuggestion { word: string; norm: string; lang: string }
+/** One lookup over every enabled source, in the user's order (empty `sources` = miss). */
+export interface DictResult {
+  word: string;
+  norm: string;
+  sources: SourceHit[];
+  suggestions: DictSuggestion[];
+}
+/** `%LOCALAPPDATA%\winseek\dicts.json`: source order and which sources answer. */
+export interface SourceCfg { version: number; order: string[]; enabled: string[] }
+/** One row of the dictionary catalog (Settings › Dictionary). `state` is derived from the
+ *  file itself: a pack from before schema 3 is `update`, never opened. */
+export interface SourceRow {
+  lang: string;
+  name: string;
+  kind: string;
+  source: string;
+  license: string;
+  license_text: string | null;
+  file: string;
+  /** Bytes on disk (0 when nothing is installed). */
+  bytes: number;
+  /** Bytes the build pins for a download (0 when this build does not offer one). */
+  download_bytes: number;
+  schema: string;
+  state: "installed" | "update" | "download";
+  installed: boolean;
+  enabled: boolean;
+  native: boolean;
+}
+export interface Catalog {
+  schema: string;
   folder: string;
+  base: string;
+  sources: SourceRow[];
+  cfg: SourceCfg;
 }
 
 export interface Backend {
@@ -725,12 +762,15 @@ export interface Backend {
   /** Back from the library: show the popup again. */
   openPopup(): Promise<void>;
   // ---- dictionary ----
-  /** Offline definition of one word or phrase; null when no installed dictionary knows it. */
-  dictLookup(word: string): Promise<Definition | null>;
-  dictStatus(): Promise<DictStatus>;
-  /** Download and checksum a language pack; resolves to the status after the install. */
-  dictInstall(lang: string): Promise<DictStatus>;
-  dictRemove(lang: string): Promise<DictStatus>;
+  /** One lookup over every enabled source, in the user's order; `sources` is empty on a miss. */
+  dictLookup(word: string): Promise<DictResult>;
+  /** Installed + offerable packs, and the user's order/enabled config. */
+  dictCatalog(): Promise<Catalog>;
+  /** Persist source order/enabled and return the new catalog. */
+  dictSetSources(cfg: SourceCfg): Promise<Catalog>;
+  /** Download and checksum a language pack; resolves to the catalog after the install. */
+  dictInstall(lang: string): Promise<Catalog>;
+  dictRemove(lang: string): Promise<Catalog>;
   /** Open the folder the packs live in (manual installs and removals). */
   dictOpenFolder(): Promise<void>;
   // ---- launcher ----

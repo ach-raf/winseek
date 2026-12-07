@@ -1,12 +1,13 @@
 // When a typed search should also ask the dictionary, and what exactly to ask for.
-// Pure (no imports) so node --test can load it.
+// Pure (no imports besides types) so node --test can load it.
 //
 // Spotlight's rule, adapted to a file search box: a bare single word is looked up in every
-// installed dictionary, and "define <phrase>" asks for a phrase WordNet may carry
+// enabled dictionary, and "define <phrase>" asks for a phrase the English pack may carry
 // ("ice cream"). Everything else stays a pure file search — a project name with two words
 // must not turn into a dictionary lookup.
 
 import type { Parsed } from "./filters.ts";
+import type { DictResult } from "./types.ts";
 
 /** A dictionary trigger carries no filters and no path punctuation. */
 function cleanParse(p: Pick<Parsed, "chips" | "kind" | "ext" | "date" | "size">): boolean {
@@ -34,22 +35,29 @@ export function dictPhrase(p: Parsed): string | null {
   return null;
 }
 
-/** The text of a definition as one clipboard-friendly block. */
-export function definitionText(d: {
-  word: string;
-  matched?: string;
-  ipa: string | null;
-  via?: { lang: string; name: string } | null;
-  senses: { pos: string; gloss: string; examples: string[]; synonyms: string[]; translations: { name: string; lemma: string }[] }[];
-}): string {
-  // A foreign headword says where the English senses came from, so a pasted card is not
-  // mistaken for an English entry.
-  const via = d.via ? ` (from ${d.via.name}${d.matched ? `: ${d.matched}` : ""})` : "";
-  const head = (d.ipa ? `${d.word} /${d.ipa}/` : d.word) + via;
-  const senses = d.senses.map((s, i) => {
-    const ex = s.examples.length ? ` (e.g. ${s.examples[0]})` : "";
-    return `${i + 1}. ${s.pos}. ${s.gloss}${ex}`;
-  });
-  const translations = d.senses.flatMap((s) => s.translations.map((t) => `${t.name}: ${t.lemma}`));
+/** Whether a lookup found anything. An empty `DictResult` is a miss, not a card. */
+export function dictHasHit(r: DictResult): boolean {
+  return r.sources.length > 0;
+}
+
+/** The text of the card as one clipboard-friendly block: the first source, in the user's
+ *  order, exactly as the popup shows it. */
+export function definitionText(r: DictResult): string {
+  const hit = r.sources[0];
+  if (!hit) return r.word;
+  const first = hit.entries[0];
+  const via = hit.via_form ? ` (${hit.via_form} → ${first?.headword ?? hit.via_form})` : "";
+  const head = first
+    ? (first.ipa ? `${first.headword} /${first.ipa}/` : first.headword) + via
+    : `${r.word} — ${hit.name}${via}`;
+  let n = 0;
+  const senses = hit.entries.flatMap((e) =>
+    e.senses.map((s) => {
+      n += 1;
+      const ex = s.examples.length ? ` (e.g. ${s.examples[0]})` : "";
+      return `${n}. ${e.pos}. ${s.gloss}${ex}`;
+    }),
+  );
+  const translations = hit.entries.flatMap((e) => e.translations.map((t) => `${t.target_lang}: ${t.lemma}`));
   return [head, ...senses, ...(translations.length ? ["", [...new Set(translations)].join(" · ")] : [])].join("\n");
 }

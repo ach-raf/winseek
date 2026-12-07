@@ -5,7 +5,7 @@ import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Collection, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Collection, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateState } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
 const EXTS: [string, number][] = [["jpg",1],["png",1],["heic",1],["pdf",2],["docx",2],["xlsx",2],["txt",2],["md",2],["pptx",2],["mp4",3],["mkv",3],["mp3",4],["flac",4],["wav",4],["zip",0],["exe",0],["rs",0],["py",0],["json",0],["log",0]];
@@ -804,13 +804,15 @@ function animeMeaning(q: string): SemanticHit[] {
   return [...named, ...unnamed];
 }
 
-/** Language packs the browser mock offers (the real app reads this from dict.db + manifest). */
-const mockPacks = [
-  { lang: "ar", name: "Arabic", license: "Arabic WordNet · CC BY-SA 3.0", download_bytes: 1_122_304, installed: false, local_bytes: 0, lemmas: 0 },
-  { lang: "es", name: "Spanish", license: "Spanish (MCR) · CC BY 3.0", download_bytes: 1_548_288, installed: false, local_bytes: 0, lemmas: 0 },
-  { lang: "fr", name: "French", license: "WOLF · CeCILL-C", download_bytes: 2_605_056, installed: false, local_bytes: 0, lemmas: 0 },
-  { lang: "it", name: "Italian", license: "MultiWordNet · CC BY 3.0", download_bytes: 1_671_168, installed: false, local_bytes: 0, lemmas: 0 },
+/** Browser preview of the dictionary catalog: the bundled English pack, one installable
+ *  language, and a pack from the previous schema so every Settings state (Installed /
+ *  Download / Update) has a row. S4 styles them; S2 only needs them to exist. */
+const mockSources: SourceRow[] = [
+  { lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", license_text: "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved.", file: "dict-en.db", bytes: 53_305_344, download_bytes: 0, schema: "3", state: "installed", installed: true, enabled: true, native: false },
+  { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", license_text: null, file: "dict-fr.db", bytes: 0, download_bytes: 7_356_416, schema: "3", state: "download", installed: false, enabled: false, native: true },
+  { lang: "es", name: "Spanish", kind: "language", source: "WordNet + OMW", license: "Spanish (MCR) · CC BY 3.0", license_text: null, file: "dict-es.db", bytes: 4_399_104, download_bytes: 0, schema: "2", state: "update", installed: false, enabled: false, native: true },
 ];
+const mockCfg: SourceCfg = { version: 1, order: ["en", "fr", "es"], enabled: ["en"] };
 
 export const mockBackend: Backend = {
   async kindCounts(query, kinds) {
@@ -1407,51 +1409,112 @@ export const mockBackend: Backend = {
     return mockUsageDetail(path, topFiles);
   },
   async libraryDims(paths) { return paths.map((p) => { const f = libByPath.get(p); return f && f.w ? [f.w, f.h] as [number, number] : null; }); },
-  async dictLookup(word) {
+  async dictLookup(word): Promise<DictResult> {
     const w = word.trim().toLowerCase();
+    const empty: DictResult = { word, norm: w, sources: [], suggestions: [] };
     if (w === "bank") {
       return {
-        word, matched: "bank", ipa: "bæŋk", total: 6, via: null,
-        senses: [
-          { pos: "n", gloss: "a financial institution that accepts deposits and channels the money into lending activities", examples: ["he cashed a check at the bank"], synonyms: ["depository financial institution", "banking concern"],
-            translations: [{ lang: "es", name: "Spanish", lemma: "banco" }, { lang: "fr", name: "French", lemma: "banque" }, { lang: "it", name: "Italian", lemma: "banca" }, { lang: "ar", name: "Arabic", lemma: "مصرف" }] },
-          { pos: "n", gloss: "sloping land (especially the slope beside a body of water)", examples: [], synonyms: ["cant", "camber"], translations: [{ lang: "es", name: "Spanish", lemma: "orilla" }] },
-          { pos: "v", gloss: "tip laterally", examples: ["the pilot had to bank the aircraft"], synonyms: [], translations: [] },
+        word, norm: w, suggestions: [],
+        sources: [
+          { lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, entries: [
+            { headword: "bank", pos: "n", ipa: "bæŋk", related: [{ kind: "synonym", lemma: "depository financial institution" }, { kind: "synonym", lemma: "banking concern" }], translations: [{ target_lang: "es", lemma: "banco" }, { target_lang: "fr", lemma: "banque" }],
+              senses: [
+                { ord: 0, gloss: "a financial institution that accepts deposits and channels the money into lending activities", gloss_lang: "en", tags: "", examples: ["he cashed a check at the bank"], synset: "08420278-n" },
+                { ord: 1, gloss: "sloping land (especially the slope beside a body of water)", gloss_lang: "en", tags: "", examples: [], synset: "09213565-n" },
+              ] },
+            { headword: "bank", pos: "v", ipa: "bæŋk", related: [], translations: [], senses: [
+              { ord: 0, gloss: "tip laterally", gloss_lang: "en", tags: "", examples: ["the pilot had to bank the aircraft"], synset: "02084432-v" },
+            ] },
+          ] },
+          { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: null, entries: [
+            { headword: "banque", pos: "n", ipa: "bɑ̃k", related: [{ kind: "synonym", lemma: "établissement bancaire" }], translations: [{ target_lang: "en", lemma: "bank" }], senses: [
+              { ord: 0, gloss: "établissement financier qui reçoit des dépôts et accorde des crédits", gloss_lang: "fr", tags: "", examples: [], synset: "08420278-n" },
+            ] },
+          ] },
+        ],
+      };
+    }
+    if (w === "chevaux") {
+      // The inflected form matched through the pack's `form` table: the card says so.
+      return {
+        word, norm: w, suggestions: [],
+        sources: [
+          { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: "chevaux", entries: [
+            { headword: "cheval", pos: "n", ipa: "ʃəval", related: [{ kind: "synonym", lemma: "canasson" }], translations: [{ target_lang: "en", lemma: "horse" }], senses: [
+              { ord: 0, gloss: "grand mammifère domestique utilisé comme monture", gloss_lang: "fr", tags: "", examples: [], synset: "02374451-n" },
+            ] },
+          ] },
         ],
       };
     }
     if (w === "كتاب") {
-      // The reverse pass: a pack's own lemma reaches the English senses, and the card names
-      // the pack it was read through.
-      return { word, matched: "book", ipa: null, total: 2, via: { lang: "ar", name: "Arabic" }, senses: [
-        { pos: "n", gloss: "a written work or composition that has been published", examples: ["he wrote a book on chess"], synonyms: ["volume"], translations: [{ lang: "ar", name: "Arabic", lemma: "كتاب" }, { lang: "fr", name: "French", lemma: "livre" }] },
-        { pos: "n", gloss: "a record in which commercial accounts are recorded", examples: [], synonyms: ["ledger"], translations: [] },
-      ] };
+      return {
+        word, norm: w, suggestions: [],
+        sources: [
+          { lang: "ar", name: "Arabic", kind: "language", source: "WordNet + OMW", license: "Arabic WordNet · CC BY-SA 3.0", via_form: null, entries: [
+            { headword: "كتاب", pos: "n", ipa: null, related: [], translations: [{ target_lang: "en", lemma: "book" }], senses: [
+              { ord: 0, gloss: "عمل مكتوب أو مؤلَّف تمّ نشره", gloss_lang: "ar", tags: "", examples: [], synset: "06410904-n" },
+            ] },
+          ] },
+        ],
+      };
     }
     if (w === "serendipity") {
-      return { word, matched: "serendipity", ipa: "ˌsɛɹənˈdɪpəti", total: 1, via: null, senses: [
-        { pos: "n", gloss: "good luck in making unexpected and fortunate discoveries", examples: [], synonyms: [], translations: [{ lang: "es", name: "Spanish", lemma: "serendipia" }] },
-      ] };
+      return {
+        word, norm: w, suggestions: [],
+        sources: [{ lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, entries: [
+          { headword: "serendipity", pos: "n", ipa: "ˌsɛɹənˈdɪpəti", related: [], translations: [], senses: [
+            { ord: 0, gloss: "good luck in making unexpected and fortunate discoveries", gloss_lang: "en", tags: "", examples: [], synset: "07317621-n" },
+          ] },
+        ] }],
+      };
     }
-    return null;
+    return { ...empty, suggestions: [
+      { word: "chevalier", norm: "chevalier", lang: "fr" },
+      { word: "cheval glass", norm: "cheval glass", lang: "fr" },
+      { word: "cheval-de-frise", norm: "cheval-de-frise", lang: "fr" },
+    ] };
   },
-  async dictStatus() {
+  async dictCatalog(): Promise<Catalog> {
     return {
-      en: { bytes: 23011328, senses: 206924, synsets: 117659 },
-      packs: mockPacks.map((p) => ({ ...p })),
+      schema: "3",
       folder: "%LOCALAPPDATA%\\winseek\\dicts",
+      base: "https://github.com/ach-raf/winseek/releases/download/dicts-v3/",
+      sources: mockSources.map((s) => ({ ...s })),
+      cfg: { ...mockCfg, order: [...mockCfg.order], enabled: [...mockCfg.enabled] },
     };
+  },
+  async dictSetSources(cfg) {
+    mockCfg.version = cfg.version;
+    mockCfg.order = [...cfg.order];
+    mockCfg.enabled = [...cfg.enabled];
+    for (const s of mockSources) s.enabled = mockCfg.enabled.includes(s.lang);
+    return this.dictCatalog();
   },
   async dictInstall(lang) {
     await sleep(500);
-    const p = mockPacks.find((x) => x.lang === lang);
-    if (p) { p.installed = true; p.local_bytes = p.download_bytes; p.lemmas = lang === "ar" ? 37335 : lang === "es" ? 57639 : 63075; }
-    return this.dictStatus();
+    const p = mockSources.find((x) => x.lang === lang);
+    if (p) {
+      p.state = "installed";
+      p.installed = true;
+      p.schema = "3";
+      p.bytes = p.download_bytes || 5_000_000;
+      if (!mockCfg.enabled.includes(lang)) mockCfg.enabled.push(lang);
+      if (!mockCfg.order.includes(lang)) mockCfg.order.push(lang);
+      p.enabled = true;
+    }
+    return this.dictCatalog();
   },
   async dictRemove(lang) {
-    const p = mockPacks.find((x) => x.lang === lang);
-    if (p) { p.installed = false; p.local_bytes = 0; p.lemmas = 0; }
-    return this.dictStatus();
+    const p = mockSources.find((x) => x.lang === lang);
+    if (p) {
+      p.state = p.download_bytes > 0 ? "download" : "update";
+      p.installed = false;
+      p.enabled = false;
+      p.bytes = 0;
+      mockCfg.enabled = mockCfg.enabled.filter((l) => l !== lang);
+    }
+    return this.dictCatalog();
   },
   async dictOpenFolder() {},
   async onOpenStatus() { return () => {}; },

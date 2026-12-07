@@ -1,10 +1,28 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dictPhrase, definitionText } from "./dictLogic.ts";
+import { dictPhrase, definitionText, dictHasHit } from "./dictLogic.ts";
 import type { Parsed } from "./filters.ts";
+import type { DictEntry, DictResult, SourceHit } from "./types.ts";
 
 const p = (text: string, over: Partial<Parsed> = {}): Parsed => ({
   kind: null, ext: null, date: null, size: null, text, chips: [], ...over,
+});
+
+const sense = (gloss: string, over: Partial<DictEntry["senses"][number]> = {}) => ({
+  ord: 0, gloss, gloss_lang: "en", tags: "", examples: [] as string[], synset: null, ...over,
+});
+
+const entry = (headword: string, pos: string, over: Partial<DictEntry> = {}): DictEntry => ({
+  headword, pos, ipa: null, senses: [], related: [], translations: [], ...over,
+});
+
+const hit = (over: Partial<SourceHit> = {}): SourceHit => ({
+  lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0",
+  license: "WordNet 3.0 licence", via_form: null, entries: [], ...over,
+});
+
+const result = (sources: SourceHit[], word = "bank"): DictResult => ({
+  word, norm: word.toLowerCase(), sources, suggestions: [],
 });
 
 test("a bare word is a dictionary lookup, in any script", () => {
@@ -37,26 +55,47 @@ test("define / def asks for a phrase explicitly", () => {
   assert.equal(dictPhrase(p("define one two three four five")), null);
 });
 
-test("the clipboard text carries word, IPA, senses and translations", () => {
-  const d = {
-    word: "bank", ipa: "bæŋk",
-    senses: [
-      { pos: "n", gloss: "a financial institution", examples: ["he cashed a check"], synonyms: [], translations: [{ name: "Spanish", lemma: "banco" }] },
-      { pos: "v", gloss: "tip laterally", examples: [], synonyms: [], translations: [{ name: "Spanish", lemma: "banco" }] },
-    ],
-  };
-  const t = definitionText(d);
-  assert.match(t, /^bank \/bæŋk\//);
-  assert.match(t, /1\. n\. a financial institution \(e\.g\. he cashed a check\)/);
-  assert.match(t, /2\. v\. tip laterally/);
-  assert.equal(t.match(/Spanish: banco/g)?.length, 1); // translations deduped
+test("a miss is not a card, a hit is", () => {
+  assert.equal(dictHasHit(result([])), false);
+  assert.equal(dictHasHit(result([hit()])), true);
+  assert.equal(definitionText(result([], "zzzz")), "zzzz");
 });
 
-test("a foreign headword says which pack reached the English senses", () => {
-  const t = definitionText({
-    word: "كتاب", matched: "book", ipa: null, via: { lang: "ar", name: "Arabic" },
-    senses: [{ pos: "n", gloss: "a written work", examples: [], synonyms: ["book"], translations: [] }],
+test("the clipboard text carries the first source: word, IPA, senses, translations", () => {
+  const noun = entry("bank", "n", {
+    ipa: "bæŋk",
+    senses: [
+      sense("a financial institution", { examples: ["he cashed a check"] }),
+      sense("sloping land"),
+    ],
+    translations: [{ target_lang: "es", lemma: "banco" }],
   });
-  assert.match(t, /^كتاب \(from Arabic: book\)/);
-  assert.match(t, /1\. n\. a written work/);
+  const verb = entry("bank", "v", {
+    senses: [sense("tip laterally")],
+    translations: [{ target_lang: "es", lemma: "banco" }],
+  });
+  const t = definitionText(result([hit({ entries: [noun, verb] })]));
+  assert.match(t, /^bank \/bæŋk\//);
+  assert.match(t, /1\. n\. a financial institution \(e\.g\. he cashed a check\)/);
+  assert.match(t, /2\. n\. sloping land/);
+  assert.match(t, /3\. v\. tip laterally/);
+  assert.equal(t.match(/es: banco/g)?.length, 1); // translations deduped
+});
+
+test("an inflected form says which headword answered", () => {
+  const t = definitionText(result([hit({
+    lang: "fr", name: "French", kind: "language", via_form: "chevaux",
+    entries: [entry("cheval", "n", { ipa: "ʃəval", senses: [sense("grand mammifère")] })],
+  })], "chevaux"));
+  assert.match(t, /^cheval \/ʃəval\/ \(chevaux → cheval\)/);
+  assert.match(t, /1\. n\. grand mammifère/);
+});
+
+test("only the first source is copied, in the user's order", () => {
+  const t = definitionText(result([
+    hit({ lang: "fr", name: "French", kind: "language", entries: [entry("banque", "n", { senses: [sense("établissement financier")] })] }),
+    hit({ entries: [entry("bank", "n", { senses: [sense("a financial institution")] })] }),
+  ]));
+  assert.match(t, /^banque\n1\. n\. établissement financier/);
+  assert.doesNotMatch(t, /financial institution/);
 });

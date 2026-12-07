@@ -1,4 +1,4 @@
-import type { Definition, Hit, LaunchHit, LaunchItem, SemanticHit } from "./types";
+import type { DictResult, Hit, LaunchHit, LaunchItem, SemanticHit } from "./types";
 import { pickTop } from "./launchLogic.ts";
 import { NAME_START, NAME_WORD, nameHolds, nameMatch, picReason, queryWords, rankPictures, type NameMatch, type Pic } from "./pictureRank.ts";
 import { kindOf } from "./format.ts";
@@ -35,7 +35,7 @@ export interface OvItem {
   /** The calculator Top result carries the result string (Enter copies it). */
   calc?: string;
   /** The dictionary entry behind a Definition card. */
-  def?: Definition;
+  def?: DictResult;
   /** Pictures: the final score relative to the best picture (1-100), why it is listed, and how the typed words sit in its name. */
   pct?: number | null;
   why?: string | null;
@@ -237,7 +237,7 @@ export function buildOverview(opts: {
   /** When the query is pure arithmetic, the calculator result takes the Top result slot. */
   calc?: string;
   /** A dictionary hit for the typed word: its own card under the top result. */
-  def?: Definition;
+  def?: DictResult;
   /** Columns of the Pictures grid (4 in the popup, 5 in the full window); two rows are shown. */
   photoCols?: number;
   /** Pictures whose name has the typed words as words (the index's `ws:` answer), beyond the rows in `names`. */
@@ -303,12 +303,12 @@ export function buildOverview(opts: {
   // Definition: a single word the dictionary knows gets its own card under the top result,
   // like Spotlight's dictionary entry above matching documents. It never takes the top slot:
   // a file or app with that name must still win.
-  if (!expand && opts.def) {
+  if (!expand && opts.def && opts.def.sources.length > 0) {
     const d = opts.def;
     sections.push({
       id: "definition",
       title: "Definition",
-      items: [{ key: "def:" + d.matched, section: "definition", hit: { name: d.word, path: "winseek:define", is_dir: false, size: null, mtime: null }, def: d }],
+      items: [{ key: "def:" + d.norm, section: "definition", hit: { name: d.word, path: "winseek:define", is_dir: false, size: null, mtime: null }, def: d }],
       total: 1,
       more: false,
     });
