@@ -70,7 +70,8 @@ fn main() {
             agent::agent_path_status,
             agent::agent_path_set,
             dict::dict_lookup,
-            dict::dict_status,
+            dict::dict_catalog,
+            dict::dict_set_sources,
             dict::dict_install,
             dict::dict_remove,
             dict::dict_open_folder,
@@ -192,6 +193,7 @@ fn main() {
         })
         .setup(move |app| {
             app.manage(tier1::init()); // also starts the battery / full-screen pause policy
+            app.manage(dict::DictState::load(app.handle()));
             agent::server::spawn(app.handle().clone());
             hotkeys::init(app.handle()); // registers the (possibly rebound) global hotkeys
             let show = MenuItemBuilder::with_id("show", "Show winseek").build(app)?;

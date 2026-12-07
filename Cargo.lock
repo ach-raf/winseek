@@ -5337,13 +5337,12 @@ dependencies = [
  "ureq",
  "webview2-com",
  "windows",
- "winseek-dictnorm",
+ "winseek-dict",
  "winseek-folder",
  "winseek-ipc",
  "winseek-layout",
  "winseek-llama",
  "winseek-store",
- "wordnet-lemmatizer",
  "zip",
 ]
 

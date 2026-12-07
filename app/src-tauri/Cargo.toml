@@ -20,8 +20,8 @@ winseek-llama = { path = "../../crates/llama" }
 winseek-layout = { path = "../../crates/layout" }
 # Start-menu watch: the same overlapped ReadDirectoryChangesW watcher searchd uses for FAT drives
 winseek-folder = { path = "../../crates/folder" }
-# Dictionary headword comparison, shared with tools/dictpack (one rule, both sides)
-winseek-dictnorm = { path = "../../crates/dictnorm" }
+# The dictionary engine: pack format, lookup, suggestions, source order (pure Rust)
+winseek-dict = { path = "../../crates/dict" }
 sha2 = "0.11"
 # Daily update check (anonymous GET of the public releases list)
 ureq = "3"
@@ -65,9 +65,10 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 quick-xml = "0.42"
 # Tier 2: civil calendar math for the agent date filters (was hand-rolled Hinnant)
 jiff = "0.2"
-# Dictionary lemmatizer (WordNet morphy) with its WordNet slice baked in
-wordnet-lemmatizer = "0.1"
-# Local dictionary core + translation packs (read-only SQLite; crates/store enables `bundled`)
+# Dictionary lemmatizer (WordNet morphy) lives in winseek-dict; the app never looks a word
+# up itself.
+# Read a pack's meta table for the catalog (schema status, licence text); crates/store
+# already enables `bundled`.
 rusqlite = "0.40"
 # Tier 2: percent_decode for wsicon:/preview query strings (was hand-rolled)
 percent-encoding = "2"

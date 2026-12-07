@@ -1,47 +1,80 @@
-//! Offline dictionary: a bundled English WordNet core plus per-language translation packs
-//! the user installs from Settings — the macOS Dictionary.app model, where a pack *is* a
-//! dictionary.
+//! Offline dictionary: a thin Tauri layer over `winseek-dict`.
 //!
-//! English data is read from `resources/dict-en.db` (WordNet 3.0 glosses + CMUdict IPA).
-//! Packs live in `%LOCALAPPDATA%\winseek\dicts\dict-<lang>.db` and are discovered on every
-//! lookup, so installing or removing one applies immediately, with no restart.
+//! The engine (`crates/dict`) owns the pack format, lookup, suggestions and the user's source
+//! order. This module only knows what Tauri knows: where the bundled English pack lives, where
+//! downloaded packs go, and which packs this build offers. There is exactly one lookup path
+//! (`Engine::lookup`) and one config writer (`Engine::set_sources`) — the old v2 reader and its
+//! reverse-lookup pass are gone.
+//!
+//! `%LOCALAPPDATA%\winseek\dicts` holds `dict-<lang>.db` packs and `dicts.json` (order +
+//! enabled). A pack built before schema 3 is never opened: the catalog reports it as `Update`
+//! and a download replaces it.
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use wordnet_lemmatizer::{Lemmatizer, Pos};
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// Packs are small and versioned with the app; the manifest pins their size and SHA-256.
-const PACK_BASE: &str =
-    "https://raw.githubusercontent.com/ach-raf/winseek/master/app/src-tauri/dicts/";
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{Emitter, Manager};
+use winseek_dict::{schema, DictResult, Engine, SourceCfg};
+
+/// Downloadable packs live in a versioned GitHub release, not a branch: `master` moves, a tag
+/// does not. `WINSEEK_DICT_BASE` points the installer at a local/server copy for testing.
+const PACK_BASE: &str = "https://github.com/ach-raf/winseek/releases/download/dicts-v3/";
 const MANIFEST: &str = include_str!("../dicts/manifest.json");
-/// A card is a glance, not a dictionary page: the tail is reported as `total`, not listed.
-const MAX_SENSES: usize = 24;
-const MAX_SYNONYMS: usize = 10;
-const MAX_TRANSLATIONS: usize = 6;
+/// Settings shows a download in these steps; one event per chunk is plenty for a 40 MB pack.
+const PROGRESS_CHUNK: usize = 256 * 1024;
 
-#[derive(serde::Deserialize, Clone)]
-struct PackMeta {
+#[derive(Deserialize, Clone, Debug)]
+struct Manifest {
+    version: u32,
+    packs: Vec<PackAsset>,
+}
+
+/// One downloadable pack as the build pins it. `sha256` and `bytes` are the trust anchor: a
+/// download that does not match them is refused, and nothing is written.
+#[derive(Deserialize, Clone, Debug)]
+struct PackAsset {
     lang: String,
     name: String,
-    license: String,
+    #[serde(default = "kind_language")]
+    kind: String,
+    #[serde(default)]
+    schema: String,
     file: String,
     bytes: u64,
     sha256: String,
+    license: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    native: bool,
 }
 
-#[derive(serde::Deserialize)]
-struct Manifest {
-    packs: Vec<PackMeta>,
+fn kind_language() -> String {
+    "language".to_string()
 }
 
-fn manifest() -> &'static [PackMeta] {
-    static CACHE: OnceLock<Vec<PackMeta>> = OnceLock::new();
+fn manifest() -> &'static [PackAsset] {
+    static CACHE: OnceLock<Vec<PackAsset>> = OnceLock::new();
     CACHE.get_or_init(|| match serde_json::from_str::<Manifest>(MANIFEST) {
-        Ok(m) => m.packs,
+        Ok(m) => {
+            if m.version != 2 {
+                eprintln!(
+                    "winseek: dictionary manifest is version {}, this build reads 2; \
+                     treating it as current",
+                    m.version
+                );
+            }
+            eprintln!(
+                "winseek: dictionary catalog offers {} downloadable pack(s)",
+                m.packs.len()
+            );
+            m.packs
+        }
         Err(e) => {
             eprintln!("winseek: dictionary manifest is unreadable ({e}); no language packs");
             Vec::new()
@@ -49,99 +82,120 @@ fn manifest() -> &'static [PackMeta] {
     })
 }
 
-#[derive(Serialize, Clone)]
-pub struct Translation {
+fn asset_by_lang(lang: &str) -> Option<&'static PackAsset> {
+    manifest().iter().find(|p| p.lang == lang)
+}
+
+/// A catalog row as Settings renders it. `state` is derived, never stored: a file is only
+/// `installed` when its own `meta.schema` is 3, so a v2 file shows `update` instead of
+/// answering a lookup with half the data.
+#[derive(Serialize, Clone, Debug)]
+pub struct SourceRowView {
     pub lang: String,
     pub name: String,
-    pub lemma: String,
-}
-
-#[derive(Serialize, Clone)]
-pub struct Sense {
-    pub pos: String,
-    pub gloss: String,
-    pub examples: Vec<String>,
-    pub synonyms: Vec<String>,
-    pub translations: Vec<Translation>,
-}
-
-/// Set when the typed word was itself a pack lemma: the card then shows the English senses
-/// that pack maps it to, and names the pack so the card is not mistaken for an English entry.
-#[derive(Serialize, Clone)]
-pub struct Via {
-    pub lang: String,
-    pub name: String,
-}
-
-#[derive(Serialize)]
-pub struct Definition {
-    /// What the user typed.
-    pub word: String,
-    /// The headword that actually matched (after lemmatizing: "running" -> "run").
-    pub matched: String,
-    pub ipa: Option<String>,
-    /// Listed senses; `total` may be larger.
-    pub senses: Vec<Sense>,
-    pub total: usize,
-    /// A language pack the typed word was read through (`None` for an English headword).
-    pub via: Option<Via>,
-}
-
-#[derive(Serialize)]
-pub struct EnInfo {
-    pub bytes: u64,
-    pub senses: u64,
-    pub synsets: u64,
-}
-
-#[derive(Serialize)]
-pub struct PackInfo {
-    pub lang: String,
-    pub name: String,
+    pub kind: String,
+    pub source: String,
     pub license: String,
+    pub license_text: Option<String>,
+    pub file: String,
+    /// Size on disk (0 when there is no file).
+    pub bytes: u64,
+    /// Size the manifest pins (0 for a pack this build does not offer, e.g. a dropped-in file).
     pub download_bytes: u64,
+    /// Schema of the installed file, or of the manifest entry when nothing is installed.
+    pub schema: String,
+    /// `installed` | `update` | `download`.
+    pub state: String,
     pub installed: bool,
-    pub local_bytes: u64,
-    pub lemmas: u64,
+    pub enabled: bool,
+    pub native: bool,
 }
 
-#[derive(Serialize)]
-pub struct DictStatus {
-    pub en: Option<EnInfo>,
-    pub packs: Vec<PackInfo>,
+#[derive(Serialize, Clone)]
+pub struct CatalogView {
+    pub schema: String,
     pub folder: String,
+    pub base: String,
+    pub sources: Vec<SourceRowView>,
+    pub cfg: SourceCfg,
 }
 
-fn normalize(word: &str) -> String {
-    word.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+#[derive(Serialize, Clone)]
+struct Progress {
+    lang: String,
+    got: u64,
+    total: u64,
 }
 
-fn lemmatizer() -> &'static Lemmatizer {
-    static LEM: OnceLock<Lemmatizer> = OnceLock::new();
-    LEM.get_or_init(Lemmatizer::embedded)
+/// Filesystem knowledge the engine deliberately does not have.
+#[derive(Clone)]
+pub struct Layer {
+    root: PathBuf,
+    builtin: PathBuf,
 }
 
-/// Lookup forms to try: the word itself first, then every lemma WordNet's morphy finds.
-fn candidates(word: &str) -> Vec<String> {
-    let mut out = vec![word.to_string()];
-    let lem = lemmatizer();
-    for pos in [Pos::Noun, Pos::Verb, Pos::Adj, Pos::Adv] {
-        for l in lem.morphy_all(word, pos) {
-            let l = normalize(&l);
-            if !l.is_empty() && !out.contains(&l) {
-                out.push(l);
+/// The engine plus its paths, in Tauri state. `Engine` is `Send` but not `Sync` (its LRU is a
+/// `RefCell`), so the mutex is what lets commands share it.
+pub struct DictState {
+    layer: Option<Layer>,
+    engine: Option<Arc<Mutex<Engine>>>,
+}
+
+impl DictState {
+    pub fn load(app: &tauri::AppHandle) -> Self {
+        let layer = match layer(app) {
+            Ok(layer) => layer,
+            Err(e) => {
+                eprintln!("winseek: dictionary is off: {e}");
+                return Self {
+                    layer: None,
+                    engine: None,
+                };
             }
+        };
+        let engine = Engine::open(&layer.root, &layer.builtin);
+        let catalog = engine.catalog();
+        eprintln!(
+            "winseek: dictionary engine: {} source(s), {} enabled, packs in {}",
+            catalog.sources.len(),
+            catalog.cfg.enabled.len(),
+            layer.root.display()
+        );
+        Self {
+            layer: Some(layer),
+            engine: Some(Arc::new(Mutex::new(engine))),
         }
     }
-    out
+
+    fn parts(&self) -> Result<(Layer, Arc<Mutex<Engine>>), String> {
+        match (&self.layer, &self.engine) {
+            (Some(layer), Some(engine)) => Ok((layer.clone(), engine.clone())),
+            _ => Err("dictionary storage is unavailable (LOCALAPPDATA is not set)".to_string()),
+        }
+    }
+
+    fn catalog(&self) -> Result<CatalogView, String> {
+        let (layer, engine) = self.parts()?;
+        let engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+        Ok(catalog_of(&layer, &engine, manifest()))
+    }
+}
+
+fn layer(app: &tauri::AppHandle) -> Result<Layer, String> {
+    let root = crate::tier1::data_root()
+        .ok_or("LOCALAPPDATA is not set")?
+        .join("dicts");
+    let builtin = en_path(app).ok_or_else(|| {
+        format!(
+            "the bundled English pack is missing ({}resources\\dict-en.db)",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    })?;
+    Ok(Layer { root, builtin })
 }
 
 /// The bundled English core: release resources first, the source tree in dev.
 fn en_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    use tauri::Manager;
     if let Ok(p) = app
         .path()
         .resolve("dict-en.db", tauri::path::BaseDirectory::Resource)
@@ -156,442 +210,265 @@ fn en_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     dev.exists().then_some(dev)
 }
 
-fn packs_dir() -> Result<PathBuf, String> {
-    let root = crate::tier1::data_root().ok_or("LOCALAPPDATA is not set")?;
-    Ok(root.join("dicts"))
+fn pack_base() -> String {
+    match std::env::var("WINSEEK_DICT_BASE") {
+        Ok(v) if !v.trim().is_empty() => {
+            let v = v.trim().to_string();
+            let v = if v.ends_with('/') { v } else { format!("{v}/") };
+            eprintln!("winseek: dictionary base overridden by WINSEEK_DICT_BASE: {v}");
+            v
+        }
+        _ => PACK_BASE.to_string(),
+    }
 }
 
-fn open_read(path: &Path) -> Result<Connection, String> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| format!("open {}: {e}", path.display()))
-}
-
-struct OpenPack {
+/// What a pack file says about itself, read without opening it through the engine.
+#[derive(Default)]
+struct MetaLite {
+    schema: String,
     lang: String,
     name: String,
-    conn: Connection,
-    /// The pack carries `translation.lemma_norm` (packs built before schema v2 do not).
-    normalized: bool,
+    kind: String,
+    source: String,
+    license: String,
+    license_text: Option<String>,
 }
 
-/// Says one thing once per process: a per-lookup warning would fill the log while typing.
-fn warn_once(msg: String) {
-    use std::collections::HashSet;
-    use std::sync::Mutex;
-    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
-    if let Ok(mut seen) = seen.lock() {
-        if seen.insert(msg.clone()) {
-            eprintln!("{msg}");
-        }
-    }
-}
-
-/// Whether a pack has the normalized-lemma column (schema v2).
-fn has_norm_col(conn: &Connection) -> bool {
-    conn.prepare("SELECT lemma_norm FROM translation LIMIT 0")
-        .is_ok()
-}
-
-/// Installed packs. Manifest order first, then any extra `dict-*.db` the user dropped in.
-fn open_packs() -> Vec<OpenPack> {
-    let Ok(dir) = packs_dir() else {
-        return Vec::new();
+fn read_meta(path: &Path) -> Option<MetaLite> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let get = |k: &str| {
+        schema::meta_value(&conn, k)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
     };
-    let mut out: Vec<OpenPack> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for meta in manifest() {
-        let path = dir.join(&meta.file);
-        if !path.exists() {
-            continue;
-        }
-        match open_read(&path) {
-            Ok(conn) => {
-                let normalized = has_norm_col(&conn);
-                out.push(OpenPack {
-                    lang: meta.lang.clone(),
-                    name: meta.name.clone(),
-                    conn,
-                    normalized,
-                });
-                seen.push(meta.lang.clone());
-            }
-            Err(e) => eprintln!("winseek: dictionary pack {} is unreadable ({e})", meta.lang),
-        }
-    }
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !name.starts_with("dict-") || !name.ends_with(".db") {
-                continue;
-            }
-            let lang = name
-                .trim_start_matches("dict-")
-                .trim_end_matches(".db")
-                .to_string();
-            if seen.contains(&lang) {
-                continue;
-            }
-            if let Ok(conn) = open_read(&path) {
-                let name = meta_value(&conn, "name").unwrap_or_else(|| lang.to_uppercase());
-                let normalized = has_norm_col(&conn);
-                out.push(OpenPack {
-                    lang,
-                    name,
-                    conn,
-                    normalized,
-                });
-            }
-        }
-    }
-    out
-}
-
-fn meta_value(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| {
-        r.get::<_, String>(0)
-    })
-    .ok()
-}
-
-fn pron(conn: &Connection, forms: &[String]) -> Option<String> {
-    for f in forms {
-        if let Ok(ipa) = conn.query_row("SELECT ipa FROM pron WHERE word = ?1", [f], |r| {
-            r.get::<_, String>(0)
-        }) {
-            if !ipa.is_empty() {
-                return Some(ipa);
-            }
-        }
-    }
-    None
-}
-
-fn lookup(app: &tauri::AppHandle, word: &str) -> Result<Option<Definition>, String> {
-    let Some(en) = en_path(app) else {
-        eprintln!("winseek: dict-en.db is missing; definitions are off");
-        return Ok(None);
+    let mut meta = MetaLite {
+        schema: get("schema"),
+        lang: get("lang"),
+        name: get("name"),
+        kind: get("kind"),
+        source: get("source"),
+        license: get("license"),
+        license_text: None,
     };
-    lookup_at(&en, word)
-}
-
-fn lookup_at(en: &Path, word: &str) -> Result<Option<Definition>, String> {
-    lookup_in(en, word, &open_packs())
-}
-
-fn lookup_in(en: &Path, word: &str, packs: &[OpenPack]) -> Result<Option<Definition>, String> {
-    let norm = normalize(word);
-    if norm.is_empty() || norm.chars().count() > 60 {
-        return Ok(None);
+    let text = get("license_text");
+    if !text.is_empty() {
+        meta.license_text = Some(text);
     }
-    let conn = open_read(en)?;
-    let forms = candidates(&norm);
-
-    for form in &forms {
-        let mut st = conn
-            .prepare(
-                "SELECT s.id, s.key, s.pos, s.gloss, s.examples
-                 FROM sense se JOIN synset s ON s.id = se.synset
-                 WHERE se.word = ?1
-                 ORDER BY se.rank, s.id
-                 LIMIT ?2",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows: Vec<(i64, String, String, String, String)> = st
-            .query_map(rusqlite::params![form, (MAX_SENSES + 1) as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        if rows.is_empty() {
-            continue;
-        }
-
-        let total = rows.len();
-        let mut senses = Vec::with_capacity(total.min(MAX_SENSES));
-        for (id, key, pos, gloss, examples) in rows.into_iter().take(MAX_SENSES) {
-            senses.push(Sense {
-                pos,
-                gloss,
-                examples: split_examples(&examples),
-                synonyms: synonyms_for(&conn, id, Some(form))?,
-                translations: translations_for(packs, &key)?,
-            });
-        }
-
-        return Ok(Some(Definition {
-            word: word.trim().to_string(),
-            matched: form.clone(),
-            ipa: pron(&conn, &forms),
-            senses,
-            total,
-            via: None,
-        }));
-    }
-
-    reverse_lookup(&conn, &norm, word, packs)
+    Some(meta)
 }
 
-/// Where a sense sits in a printed dictionary: the everyday meaning of a foreign word is a noun
-/// far more often than a verb, and WordNet's keys sort verbs first.
-fn pos_rank(pos: &str) -> u8 {
-    match pos {
-        "n" => 0,
-        "v" => 1,
-        "a" | "s" => 2,
-        "r" => 3,
-        _ => 4,
-    }
+fn file_bytes(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-/// The typed word read as a pack lemma, the way Dictionary.app queries a French source for a
-/// French word: packs map their own lemmas to English synsets, so a word that is not an
-/// English headword can still land on English senses (with the other packs' lemmas alongside).
-fn reverse_lookup(
-    conn: &Connection,
-    norm: &str,
-    typed: &str,
-    packs: &[OpenPack],
-) -> Result<Option<Definition>, String> {
-    // (pack index, synset key), kept in pack order and de-duplicated: the first pack that
-    // knows the word is the one the card names.
-    let mut hits: Vec<(usize, String)> = Vec::new();
-    // The packs store `lemma_norm`; the typed word is keyed by the same rule (one rule, see
-    // crates/dictnorm), so a vocalized Arabic lemma answers to the plain word.
-    let key = winseek_dictnorm::key(norm);
-    for (pi, p) in packs.iter().enumerate() {
-        let sql = if p.normalized {
-            "SELECT synset FROM translation WHERE lemma_norm = ?1 ORDER BY synset"
+/// `dict-<lang>.db` for a pack the user dropped in, or the manifest's file name.
+fn guessed_file(lang: &str) -> String {
+    format!("dict-{lang}.db")
+}
+
+/// Merge three sources of truth into the rows Settings shows:
+/// 1. the engine's opened packs (schema 3 — the only ones that answer),
+/// 2. manifest entries that are not installed (`download`, or `update` when an old file sits
+///    where the new one would go),
+/// 3. `*.db` files the engine refused (v2 or unreadable) — `update`, never silently hidden.
+fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogView {
+    let cat = engine.catalog();
+    let mut rows: Vec<SourceRowView> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for r in &cat.sources {
+        let path = if r.kind == "builtin" {
+            layer.builtin.clone()
         } else {
-            warn_once(format!(
-                "winseek: dictionary pack {} predates normalized lemmas; reinstall it to look up \
-                 vocalized words",
-                p.lang
-            ));
-            "SELECT synset FROM translation WHERE lemma = ?1 ORDER BY synset"
+            layer.root.join(&r.file)
         };
-        let arg = if p.normalized { &key } else { norm };
-        let mut st = p.conn.prepare(sql).map_err(|e| e.to_string())?;
-        let keys: Vec<String> = st
-            .query_map([arg], |r| r.get(0))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        for key in keys {
-            if !hits.iter().any(|(_, k)| *k == key) {
-                hits.push((pi, key));
-            }
-        }
-    }
-    if hits.is_empty() {
-        return Ok(None);
-    }
-
-    // Every sense the English core has for those synsets, nouns first, then by key. A pack
-    // carries no sense frequency, so this is the closest thing to "the main meaning" it can
-    // offer; the card lists the rest under it.
-    let mut found = Vec::new();
-    for (_, key) in &hits {
-        let row = conn
-            .query_row(
-                "SELECT id, pos, gloss, examples FROM synset WHERE key = ?1",
-                [key],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        // A pack built against another WordNet version may name synsets this core lacks.
-        let Some((id, pos, gloss, examples)) = row else {
-            continue;
-        };
-        found.push((pos_rank(&pos), key.clone(), id, pos, gloss, examples));
-    }
-    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    if found.is_empty() {
-        return Ok(None);
-    }
-
-    let total = found.len();
-    let mut senses = Vec::new();
-    let mut english: Option<String> = None;
-    for (_, key, id, pos, gloss, examples) in found.into_iter().take(MAX_SENSES) {
-        let synonyms = synonyms_for(conn, id, None)?;
-        if english.is_none() {
-            english = synonyms.first().cloned();
-        }
-        senses.push(Sense {
-            pos,
-            gloss,
-            examples: split_examples(&examples),
-            synonyms,
-            translations: translations_for(packs, &key)?,
+        let meta = read_meta(&path);
+        let asset = assets.iter().find(|a| a.lang == r.lang);
+        eprintln!(
+            "winseek: dictionary source {} ({}) installed from {}: {} bytes",
+            r.name,
+            r.lang,
+            path.display(),
+            r.bytes
+        );
+        rows.push(SourceRowView {
+            lang: r.lang.clone(),
+            name: r.name.clone(),
+            kind: r.kind.clone(),
+            source: r.source.clone(),
+            license: r.license.clone(),
+            license_text: meta.and_then(|m| m.license_text),
+            file: r.file.clone(),
+            bytes: r.bytes,
+            download_bytes: asset.map(|a| a.bytes).unwrap_or(0),
+            schema: r.schema.clone(),
+            state: "installed".to_string(),
+            installed: true,
+            enabled: r.enabled,
+            native: asset.map(|a| a.native).unwrap_or(false),
         });
+        seen.insert(r.lang.clone());
     }
 
-    let (pi, _) = hits[0];
-    Ok(Some(Definition {
-        word: typed.trim().to_string(),
-        matched: english.unwrap_or_default(),
-        ipa: None,
-        total,
-        senses,
-        via: Some(Via {
-            lang: packs[pi].lang.clone(),
-            name: packs[pi].name.clone(),
-        }),
-    }))
-}
-
-/// Every other word of a synset, most common first; `exclude` drops the headword we matched.
-fn synonyms_for(
-    conn: &Connection,
-    synset: i64,
-    exclude: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let mut st = conn
-        .prepare(
-            "SELECT word FROM sense
-             WHERE synset = ?1 AND (?2 IS NULL OR word <> ?2)
-             ORDER BY rank, word LIMIT ?3",
-        )
-        .map_err(|e| e.to_string())?;
-    let words = st
-        .query_map(
-            rusqlite::params![synset, exclude, MAX_SYNONYMS as i64],
-            |r| r.get(0),
-        )
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok(words)
-}
-
-/// The lemmas every installed pack has for one synset key, de-duplicated per language.
-fn translations_for(packs: &[OpenPack], key: &str) -> Result<Vec<Translation>, String> {
-    let mut out: Vec<Translation> = Vec::new();
-    for p in packs {
-        let mut tr = p
-            .conn
-            .prepare("SELECT lemma FROM translation WHERE synset = ?1 ORDER BY lemma LIMIT ?2")
-            .map_err(|e| e.to_string())?;
-        let lemmas: Vec<String> = tr
-            .query_map(rusqlite::params![key, MAX_TRANSLATIONS as i64], |r| {
-                r.get(0)
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        for lemma in lemmas {
-            if !out.iter().any(|t| t.lemma == lemma && t.lang == p.lang) {
-                out.push(Translation {
-                    lang: p.lang.clone(),
-                    name: p.name.clone(),
-                    lemma,
-                });
-            }
+    for a in assets {
+        if seen.contains(&a.lang) {
+            continue;
         }
+        let path = layer.root.join(&a.file);
+        let meta = read_meta(&path);
+        let (state, schema) = match &meta {
+            Some(m) if m.schema == schema::SCHEMA_VERSION => {
+                eprintln!(
+                    "winseek: {} is schema {} but the engine did not open it; \
+                     another file may already use the language",
+                    path.display(),
+                    m.schema
+                );
+                ("installed", m.schema.clone())
+            }
+            Some(m) => {
+                eprintln!(
+                    "winseek: {} is schema {} (need {}); offering an update",
+                    path.display(),
+                    m.schema,
+                    schema::SCHEMA_VERSION
+                );
+                ("update", m.schema.clone())
+            }
+            None if path.exists() => {
+                eprintln!(
+                    "winseek: {} exists but has no pack metadata; offering an update",
+                    path.display()
+                );
+                ("update", String::new())
+            }
+            None => ("download", a.schema.clone()),
+        };
+        rows.push(SourceRowView {
+            lang: a.lang.clone(),
+            name: a.name.clone(),
+            kind: a.kind.clone(),
+            source: a.source.clone(),
+            license: a.license.clone(),
+            license_text: meta.as_ref().and_then(|m| m.license_text.clone()),
+            file: a.file.clone(),
+            bytes: file_bytes(&path),
+            download_bytes: a.bytes,
+            schema,
+            state: state.to_string(),
+            installed: state == "installed",
+            enabled: state == "installed" && cat.cfg.enabled.iter().any(|l| l == &a.lang),
+            native: a.native,
+        });
+        seen.insert(a.lang.clone());
     }
-    Ok(out)
-}
 
-fn split_examples(examples: &str) -> Vec<String> {
-    if examples.is_empty() {
-        Vec::new()
-    } else {
-        examples.split('\n').map(str::to_string).collect()
+    // Files the engine refused that no manifest row names: a v2 pack from an older build, or a
+    // hand-copied file. Showing them as `update` is what tells the user why it does nothing.
+    let builtin_key = std::fs::canonicalize(&layer.builtin).ok();
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(&layer.root) {
+        Ok(dir) => dir
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "db"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            eprintln!(
+                "winseek: cannot scan dictionary folder {}: {e}",
+                layer.root.display()
+            );
+            Vec::new()
+        }
+    };
+    files.sort();
+    for path in files {
+        if std::fs::canonicalize(&path).ok() == builtin_key {
+            continue;
+        }
+        let meta = read_meta(&path).unwrap_or_default();
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lang = if meta.lang.is_empty() {
+            file.trim_start_matches("dict-")
+                .trim_end_matches(".db")
+                .to_string()
+        } else {
+            meta.lang.clone()
+        };
+        if lang.is_empty() || seen.contains(&lang) {
+            continue;
+        }
+        eprintln!(
+            "winseek: {} is not a schema-{} pack (schema {:?}); shown as an update",
+            path.display(),
+            schema::SCHEMA_VERSION,
+            meta.schema
+        );
+        rows.push(SourceRowView {
+            lang: lang.clone(),
+            name: if meta.name.is_empty() {
+                lang.to_uppercase()
+            } else {
+                meta.name
+            },
+            kind: if meta.kind.is_empty() {
+                "language".to_string()
+            } else {
+                meta.kind
+            },
+            source: meta.source,
+            license: meta.license,
+            license_text: meta.license_text,
+            file,
+            bytes: file_bytes(&path),
+            download_bytes: 0,
+            schema: meta.schema,
+            state: "update".to_string(),
+            installed: false,
+            enabled: false,
+            native: false,
+        });
+        seen.insert(lang);
     }
-}
 
-/// Count rows without loading them: the Settings row says how much data is installed.
-fn count(conn: &Connection, sql: &str) -> u64 {
-    conn.query_row(sql, [], |r| r.get::<_, i64>(0))
-        .map(|n| n.max(0) as u64)
-        .unwrap_or(0)
-}
-
-pub fn status(app: &tauri::AppHandle) -> DictStatus {
-    let en = en_path(app).and_then(|p| {
-        let bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-        let conn = open_read(&p).ok()?;
-        Some(EnInfo {
-            bytes,
-            senses: count(&conn, "SELECT count(*) FROM sense"),
-            synsets: count(&conn, "SELECT count(*) FROM synset"),
-        })
+    // The user's order is the display order; rows it does not name follow, English first.
+    let pos = |lang: &str| {
+        cat.cfg
+            .order
+            .iter()
+            .position(|l| l == lang)
+            .unwrap_or(usize::MAX)
+    };
+    rows.sort_by(|a, b| {
+        pos(&a.lang)
+            .cmp(&pos(&b.lang))
+            .then((a.kind != "builtin").cmp(&(b.kind != "builtin")))
+            .then(a.lang.cmp(&b.lang))
     });
 
-    let dir = packs_dir().unwrap_or_default();
-    let packs = manifest()
-        .iter()
-        .map(|meta| {
-            let path = dir.join(&meta.file);
-            // Installed means the file is the one this build pins. A pack from an older build
-            // has another size and is offered as a download again, which is how a rebuilt pack
-            // (a new schema, a new index) reaches a machine that already had one.
-            let local = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            let installed = local == meta.bytes;
-            let (local_bytes, lemmas) = if installed {
-                (
-                    std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-                    open_read(&path)
-                        .ok()
-                        .and_then(|c| meta_value(&c, "lemmas").and_then(|v| v.parse::<u64>().ok()))
-                        .unwrap_or(0),
-                )
-            } else {
-                (0, 0)
-            };
-            PackInfo {
-                lang: meta.lang.clone(),
-                name: meta.name.clone(),
-                license: meta.license.clone(),
-                download_bytes: meta.bytes,
-                installed,
-                local_bytes,
-                lemmas,
-            }
-        })
-        .collect();
-
-    DictStatus {
-        en,
-        packs,
-        folder: dir.display().to_string(),
+    CatalogView {
+        schema: cat.schema.clone(),
+        folder: cat.folder.clone(),
+        base: pack_base(),
+        sources: rows,
+        cfg: cat.cfg,
     }
-}
-
-fn pack_by_lang(lang: &str) -> Option<&'static PackMeta> {
-    manifest().iter().find(|p| p.lang == lang)
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-#[tauri::command]
-pub async fn dict_lookup(
-    app: tauri::AppHandle,
-    word: String,
-) -> Result<Option<Definition>, String> {
-    crate::commands::blocking(move || lookup(&app, &word)).await?
-}
-
-#[tauri::command]
-pub fn dict_status(app: tauri::AppHandle) -> DictStatus {
-    status(&app)
-}
-
 /// A download is trusted only when it is exactly the bytes the manifest pinned.
-fn verify_pack(meta: &PackMeta, buf: &[u8]) -> Result<(), String> {
+fn verify_pack(meta: &PackAsset, buf: &[u8]) -> Result<(), String> {
     if buf.len() as u64 != meta.bytes {
         return Err(format!(
             "{} dictionary: expected {} bytes, got {}",
@@ -609,7 +486,7 @@ fn verify_pack(meta: &PackMeta, buf: &[u8]) -> Result<(), String> {
 
 /// Verify, then land the file with one rename: a failed or partial download never becomes the
 /// pack a lookup opens.
-fn install_bytes(dir: &Path, meta: &PackMeta, buf: &[u8]) -> Result<(), String> {
+fn install_bytes(dir: &Path, meta: &PackAsset, buf: &[u8]) -> Result<(), String> {
     verify_pack(meta, buf)?;
     let final_path = dir.join(&meta.file);
     let tmp = dir.join(format!("{}.tmp", meta.file));
@@ -618,56 +495,143 @@ fn install_bytes(dir: &Path, meta: &PackMeta, buf: &[u8]) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn dict_install(app: tauri::AppHandle, lang: String) -> Result<DictStatus, String> {
+pub async fn dict_lookup(app: tauri::AppHandle, word: String) -> Result<DictResult, String> {
+    let (_, engine) = app.state::<DictState>().parts()?;
+    crate::commands::blocking(move || {
+        let engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+        engine.lookup(&word)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn dict_catalog(app: tauri::AppHandle) -> Result<CatalogView, String> {
+    app.state::<DictState>().catalog()
+}
+
+#[tauri::command]
+pub fn dict_set_sources(app: tauri::AppHandle, cfg: SourceCfg) -> Result<CatalogView, String> {
+    let (layer, engine) = app.state::<DictState>().parts()?;
+    let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+    engine.set_sources(cfg);
+    Ok(catalog_of(&layer, &engine, manifest()))
+}
+
+#[tauri::command]
+pub async fn dict_install(app: tauri::AppHandle, lang: String) -> Result<CatalogView, String> {
+    let (layer, engine) = app.state::<DictState>().parts()?;
+    let asset = asset_by_lang(&lang)
+        .ok_or_else(|| format!("no dictionary pack {lang} is published for this build"))?
+        .clone();
     let app2 = app.clone();
     crate::commands::blocking(move || -> Result<(), String> {
-        let meta = pack_by_lang(&lang).ok_or_else(|| format!("unknown dictionary pack {lang}"))?;
-        let dir = packs_dir()?;
-        std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-        let url = format!("{PACK_BASE}{}", meta.file);
+        std::fs::create_dir_all(&layer.root)
+            .map_err(|e| format!("create {}: {e}", layer.root.display()))?;
+        let url = format!("{}{}", pack_base(), asset.file);
         eprintln!(
-            "winseek: downloading dictionary pack {} from {url}",
-            meta.lang
+            "winseek: downloading dictionary pack {} ({} bytes) from {url}",
+            asset.lang, asset.bytes
         );
         let resp = ureq::get(&url)
             .call()
-            .map_err(|e| format!("could not download the {} dictionary ({e})", meta.name))?;
-        let mut buf = Vec::with_capacity(meta.bytes as usize);
-        resp.into_body()
-            .into_reader()
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("could not read the {} dictionary download ({e})", meta.name))?;
-        install_bytes(&dir, meta, &buf)?;
+            .map_err(|e| format!("could not download the {} dictionary ({e})", asset.name))?;
+        let mut buf: Vec<u8> = Vec::with_capacity(asset.bytes as usize);
+        let mut reader = resp.into_body().into_reader();
+        let mut chunk = vec![0u8; PROGRESS_CHUNK];
+        loop {
+            let n = reader.read(&mut chunk).map_err(|e| {
+                format!(
+                    "could not read the {} dictionary download ({e})",
+                    asset.name
+                )
+            })?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            let _ = app2.emit(
+                "dict-progress",
+                Progress {
+                    lang: asset.lang.clone(),
+                    got: buf.len() as u64,
+                    total: asset.bytes,
+                },
+            );
+        }
+        install_bytes(&layer.root, &asset, &buf)?;
         eprintln!(
-            "winseek: installed dictionary pack {} ({} bytes)",
-            meta.lang,
-            buf.len()
+            "winseek: installed dictionary pack {} ({} bytes) in {}",
+            asset.lang,
+            buf.len(),
+            layer.root.display()
         );
+        // New packs are appended to the order and enabled: a download that changes nothing
+        // until the user visits Settings is a broken flow. `set_sources` persists and logs.
+        let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+        engine.reload();
+        let mut cfg = engine.catalog().cfg;
+        if !cfg.order.iter().any(|l| l == &asset.lang) {
+            cfg.order.push(asset.lang.clone());
+        }
+        if !cfg.enabled.iter().any(|l| l == &asset.lang) {
+            cfg.enabled.push(asset.lang.clone());
+        }
+        engine.set_sources(cfg);
         Ok(())
     })
     .await??;
-    Ok(status(&app2))
+    app.state::<DictState>().catalog()
 }
 
 #[tauri::command]
-pub fn dict_remove(app: tauri::AppHandle, lang: String) -> Result<DictStatus, String> {
-    let meta = pack_by_lang(&lang).ok_or_else(|| format!("unknown dictionary pack {lang}"))?;
-    let path = packs_dir()?.join(&meta.file);
+pub fn dict_remove(app: tauri::AppHandle, lang: String) -> Result<CatalogView, String> {
+    let (layer, engine) = app.state::<DictState>().parts()?;
+    if lang == "en" {
+        return Err(
+            "the built-in English dictionary is part of the app and cannot be removed".to_string(),
+        );
+    }
+    let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+    let catalog = engine.catalog();
+    let file = catalog
+        .sources
+        .iter()
+        .find(|r| r.lang == lang)
+        .map(|r| r.file.clone())
+        .or_else(|| asset_by_lang(&lang).map(|a| a.file.clone()))
+        .unwrap_or_else(|| guessed_file(&lang));
+    let path = layer.root.join(&file);
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
-        eprintln!("winseek: removed dictionary pack {}", meta.lang);
+        eprintln!(
+            "winseek: removed dictionary pack {} ({})",
+            lang,
+            path.display()
+        );
+    } else {
+        eprintln!(
+            "winseek: dictionary pack {} had no file at {}",
+            lang,
+            path.display()
+        );
     }
-    Ok(status(&app))
+    engine.reload();
+    // Persist the removal: the reload only sanitises in memory, and a stale language in
+    // dicts.json would come back the next time a file with that name appeared.
+    let cfg = engine.catalog().cfg;
+    engine.set_sources(cfg);
+    Ok(catalog_of(&layer, &engine, manifest()))
 }
 
 #[tauri::command]
-pub fn dict_open_folder(_app: tauri::AppHandle) -> Result<(), String> {
-    let dir = packs_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+pub fn dict_open_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let (layer, _) = app.state::<DictState>().parts()?;
+    std::fs::create_dir_all(&layer.root)
+        .map_err(|e| format!("create {}: {e}", layer.root.display()))?;
     std::process::Command::new("explorer")
-        .arg(&dir)
+        .arg(&layer.root)
         .spawn()
-        .map_err(|e| format!("open {}: {e}", dir.display()))?;
+        .map_err(|e| format!("open {}: {e}", layer.root.display()))?;
     Ok(())
 }
 
@@ -675,159 +639,175 @@ pub fn dict_open_folder(_app: tauri::AppHandle) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn en() -> Option<PathBuf> {
-        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
-            .join("dict-en.db");
-        p.exists().then_some(p)
-    }
-
-    #[test]
-    fn normalize_collapses_spaces_and_case() {
-        assert_eq!(normalize("  Ice   Cream "), "ice cream");
-    }
-
-    #[test]
-    fn candidates_include_the_wordnet_lemma() {
-        let c = candidates("running");
-        assert!(c.contains(&"run".to_string()), "{c:?}");
-    }
-
-    #[test]
-    fn looks_up_words_inflections_and_misses() {
-        let Some(path) = en() else {
-            eprintln!("skip: resources/dict-en.db is not built (run scripts/fetch-dict-data.ps1)");
-            return;
-        };
-        // "running" is its own WordNet headword, so an exact match must win over the lemma.
-        let running = lookup_at(&path, "Running")
-            .expect("query")
-            .expect("running");
-        assert_eq!(running.matched, "running");
-        assert!(!running.senses.is_empty());
-        assert!(running.ipa.is_some(), "running should have IPA");
-
-        // "ran" is not a headword: the morphy fallback finds "run".
-        let ran = lookup_at(&path, "ran").expect("query").expect("ran");
-        assert_eq!(ran.matched, "run");
-
-        let bank = lookup_at(&path, "bank").expect("query").expect("bank");
-        assert!(
-            bank.senses.len() > 3,
-            "bank has several senses: {}",
-            bank.senses.len()
-        );
-        assert!(bank.senses.iter().any(|s| s.pos == "n"));
-
-        assert!(lookup_at(&path, "zzzznotaword").expect("query").is_none());
-    }
-
-    #[test]
-    fn a_pack_lemma_reaches_the_english_senses() {
-        let Some(path) = en() else {
-            eprintln!("skip: resources/dict-en.db is not built (run scripts/fetch-dict-data.ps1)");
-            return;
-        };
-        // A pack maps its own lemma to a synset key; here "كتاب" is pinned to the synset that
-        // "book" leads with, which is exactly what OMW packs contain.
-        let key: String = {
-            let c = open_read(&path).expect("open en");
-            c.query_row(
-                "SELECT s.key FROM sense se JOIN synset s ON s.id = se.synset
-                 WHERE se.word = 'book' ORDER BY se.rank, s.id LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .expect("a book synset key")
-        };
-        let conn = Connection::open_in_memory().expect("pack");
-        conn.execute_batch(
-            "CREATE TABLE translation (synset TEXT NOT NULL, lemma TEXT NOT NULL,
-                                       lemma_norm TEXT NOT NULL,
-                                       PRIMARY KEY (synset, lemma)) WITHOUT ROWID;
-             CREATE INDEX translation_lemma ON translation(lemma_norm);",
-        )
-        .expect("pack schema");
-        let insert = |key: &str, lemma: &str| {
-            conn.execute(
-                "INSERT INTO translation (synset, lemma, lemma_norm) VALUES (?1, ?2, ?3)",
-                rusqlite::params![key, lemma, winseek_dictnorm::key(lemma)],
-            )
-            .expect("translation row");
-        };
-        // The pack stores the vocalized spelling, the way OMW's Arabic lemmas do; the reader
-        // types the plain word. Both sides meet on winseek-dictnorm's key.
-        insert(&key, "كِتَاب");
-        insert(&key, "livre");
-        insert(&key, "chat");
-        // The same French lemma also carries WordNet's verb sense of "book" (to reserve), whose
-        // key sorts before the noun's: the card must still lead with the noun.
-        insert("02498320-v", "livre");
-        let packs = vec![OpenPack {
-            lang: "ar".into(),
-            name: "Arabic".into(),
-            conn,
-            normalized: true,
-        }];
-
-        let d = lookup_in(&path, "كتاب", &packs)
-            .expect("query")
-            .expect("كتاب");
-        assert_eq!(d.word, "كتاب");
-        assert_eq!(d.matched, "book", "the English lemma it resolved to");
-        let via = d.via.as_ref().expect("the card names the pack");
-        assert_eq!((via.lang.as_str(), via.name.as_str()), ("ar", "Arabic"));
-        assert!(!d.senses.is_empty());
-        assert!(
-            d.senses.iter().any(|s| s.gloss.contains("written")),
-            "book's noun gloss: {:?}",
-            d.senses.first().map(|s| s.gloss.clone())
-        );
-
-        let livre = lookup_in(&path, "livre", &packs)
-            .expect("query")
-            .expect("livre");
-        assert_eq!(livre.matched, "book");
-        assert_eq!(livre.total, 2);
-        assert_eq!(livre.senses[0].pos, "n", "nouns lead the list");
-        assert_eq!(livre.senses[1].pos, "v");
-
-        // An English headword of the same spelling keeps its English entry: packs are the
-        // fallback, never an override.
-        let chat = lookup_in(&path, "chat", &packs)
-            .expect("query")
-            .expect("chat");
-        assert!(chat.via.is_none());
-        assert_eq!(chat.matched, "chat");
-
-        assert!(lookup_in(&path, "zzzznotaword", &packs)
-            .expect("query")
-            .is_none());
-    }
-}
-
-#[cfg(test)]
-mod install_tests {
-    use super::*;
-
-    fn meta(bytes: &[u8]) -> PackMeta {
-        PackMeta {
-            lang: "xx".into(),
-            name: "Test".into(),
-            license: "test".into(),
-            file: "dict-xx.db".into(),
-            bytes: bytes.len() as u64,
-            sha256: hex(&Sha256::digest(bytes)),
+    fn write_v3_pack(path: &Path, lang: &str, name: &str, words: &[(&str, &str)]) {
+        let conn = Connection::open(path).expect("create pack");
+        conn.execute_batch(winseek_dict::SCHEMA_SQL)
+            .expect("pack schema");
+        let meta = [
+            ("schema", "3".to_string()),
+            ("schema_version", "3".to_string()),
+            ("lang", lang.to_string()),
+            ("name", name.to_string()),
+            (
+                "kind",
+                if lang == "en" { "builtin" } else { "language" }.to_string(),
+            ),
+            ("source", "test".to_string()),
+            ("source_url", String::new()),
+            ("license", "test licence".to_string()),
+            ("license_text", "test licence text".to_string()),
+            ("built", "2026-12-07".to_string()),
+            ("entries", words.len().to_string()),
+            ("senses", words.len().to_string()),
+            ("forms", "0".to_string()),
+        ];
+        for (k, v) in meta {
+            conn.execute("INSERT INTO meta (k, v) VALUES (?1, ?2)", [k, &v])
+                .expect("meta row");
         }
+        for (i, (word, pos)) in words.iter().enumerate() {
+            let id = i as i64 + 1;
+            conn.execute(
+                "INSERT INTO entry (id, headword, norm, pos, ipa, freq) VALUES (?1, ?2, ?3, ?4, NULL, 1)",
+                rusqlite::params![id, word, winseek_dict::key(word), pos],
+            )
+            .expect("entry row");
+            conn.execute(
+                "INSERT INTO sense (entry_id, ord, gloss, gloss_lang, tags, examples, synset)
+                 VALUES (?1, 0, ?2, 'en', '', '', NULL)",
+                rusqlite::params![id, format!("the {word} ({pos})")],
+            )
+            .expect("sense row");
+        }
+    }
+
+    fn write_v2_pack(path: &Path) {
+        let conn = Connection::open(path).expect("create v2 pack");
+        conn.execute_batch(
+            "CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+             INSERT INTO meta (k, v) VALUES ('schema', '2'), ('lang', 'es'), ('name', 'Spanish');",
+        )
+        .expect("v2 schema");
+    }
+
+    fn asset(lang: &str, name: &str, file: &str, bytes: u64) -> PackAsset {
+        PackAsset {
+            lang: lang.to_string(),
+            name: name.to_string(),
+            kind: "language".to_string(),
+            schema: "3".to_string(),
+            file: file.to_string(),
+            bytes,
+            sha256: "00".repeat(32),
+            license: "test licence".to_string(),
+            source: "test".to_string(),
+            native: true,
+        }
+    }
+
+    fn layer(dir: &tempfile::TempDir) -> Layer {
+        let root = dir.path().join("dicts");
+        std::fs::create_dir_all(&root).expect("dicts dir");
+        let builtin = dir.path().join("dict-en.db");
+        write_v3_pack(&builtin, "en", "English", &[("bank", "n"), ("bank", "v")]);
+        Layer { root, builtin }
+    }
+
+    fn row<'a>(cat: &'a CatalogView, lang: &str) -> &'a SourceRowView {
+        cat.sources
+            .iter()
+            .find(|r| r.lang == lang)
+            .unwrap_or_else(|| panic!("no {lang} row in {:?}", cat.sources.iter().map(|r| &r.lang)))
+    }
+
+    #[test]
+    fn a_v2_pack_is_reported_as_update_and_never_answers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layer = layer(&dir);
+        write_v2_pack(&layer.root.join("dict-es.db"));
+        let engine = Engine::open(&layer.root, &layer.builtin);
+        let assets = vec![asset("es", "Spanish", "dict-es.db", 4_399_104)];
+        let cat = catalog_of(&layer, &engine, &assets);
+
+        let en = row(&cat, "en");
+        assert_eq!(en.state, "installed");
+        assert_eq!(en.kind, "builtin");
+        assert!(en.enabled, "the bundled pack answers by default");
+        assert!(en.download_bytes == 0, "the bundled pack is not a download");
+
+        let es = row(&cat, "es");
+        assert_eq!(es.state, "update", "v2 file sits where the v3 pack goes");
+        assert_eq!(es.schema, "2");
+        assert!(!es.installed);
+        assert!(!es.enabled);
+        assert_eq!(es.download_bytes, 4_399_104);
+
+        // The engine never opened it: an English word answers, a Spanish-only word does not.
+        assert_eq!(engine.lookup("bank").sources.len(), 1);
+        assert!(engine.lookup("banco").sources.is_empty());
+    }
+
+    #[test]
+    fn a_manifest_row_without_a_file_is_a_download() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layer = layer(&dir);
+        let engine = Engine::open(&layer.root, &layer.builtin);
+        let assets = vec![asset("fr", "French", "dict-fr.db", 7_356_416)];
+        let cat = catalog_of(&layer, &engine, &assets);
+        let fr = row(&cat, "fr");
+        assert_eq!(fr.state, "download");
+        assert_eq!(fr.bytes, 0);
+        assert!(!fr.installed);
+        assert_eq!(fr.download_bytes, 7_356_416);
+        assert_eq!(fr.schema, "3", "the manifest says what a download will be");
+    }
+
+    #[test]
+    fn an_installed_v3_language_pack_answers_and_is_listed_in_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layer = layer(&dir);
+        write_v3_pack(
+            &layer.root.join("dict-fr.db"),
+            "fr",
+            "French",
+            &[("livre", "n")],
+        );
+        let engine = Engine::open(&layer.root, &layer.builtin);
+        let cat = catalog_of(&layer, &engine, &[]);
+
+        let fr = row(&cat, "fr");
+        assert_eq!(fr.state, "installed");
+        assert!(fr.installed && fr.enabled);
+        assert_eq!(cat.cfg.order, vec!["en".to_string(), "fr".to_string()]);
+        assert_eq!(cat.sources[0].lang, "en", "English first by default");
+
+        let hit = engine.lookup("livre");
+        assert_eq!(hit.sources.len(), 1);
+        assert_eq!(hit.sources[0].entries[0].headword, "livre");
+    }
+
+    #[test]
+    fn a_foreign_word_typed_into_the_english_pack_still_misses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layer = layer(&dir);
+        let engine = Engine::open(&layer.root, &layer.builtin);
+        let miss = engine.lookup("zzzznotaword");
+        assert!(miss.sources.is_empty());
+        assert!(
+            miss.suggestions.is_empty(),
+            "no prefix matches in the fixture"
+        );
     }
 
     #[test]
     fn a_pack_is_verified_then_landed_in_one_rename() {
         let dir = tempfile::tempdir().expect("tempdir");
         let good = b"good pack bytes";
-        let m = meta(good);
+        let mut m = asset("xx", "Test", "dict-xx.db", good.len() as u64);
+        m.sha256 = hex(&Sha256::digest(good));
+        let wrong = b"evil";
         assert!(
-            install_bytes(dir.path(), &m, b"evil").is_err(),
+            install_bytes(dir.path(), &m, wrong).is_err(),
             "wrong checksum must be refused"
         );
         assert!(
