@@ -17,8 +17,7 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 }
 .sbar input:focus-visible { outline: 0; }
 .sbar input::placeholder { color: var(--fg3); font-weight: 400; }
-.tbar .field input { font-size: 1.125rem; } /* the full window has the width: the field reads like the popup's, not a toolbar input */
-.tbar .field .mag { width: 22px; height: 22px; }
+/* the full window's field is the popup's bar in a toolbar slot: same text size and icon, no overrides */
 .stat { font-size: 0.78125rem; color: var(--fg3); white-space: nowrap; min-width: 190px; flex: none; transition: opacity 120ms ease; transition-delay: 0s; } /* fixed slot: "0 results" vs "9,204,976 results · 34 ms" must not move the search box */
 .stat b { font: 500 0.71875rem var(--mono); color: var(--fg2); }
 .stat.busy { opacity: .55; transition-delay: 150ms; } /* answers under 150 ms never show it */
