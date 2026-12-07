@@ -1,0 +1,22 @@
+[package]
+name = "winseek-dict"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The engine is pure Rust: no tauri, no HTTP client, no async runtime. A lookup must never
+# reach the network; the only network step in the product is downloading a pack (the app).
+#
+# `bundled` is explicit on purpose: the plan said "no features — crates/store already builds
+# `bundled`", but a standalone `cargo test -p winseek-dict` does not build store and then
+# links against a `sqlite3.lib` this machine does not have (LNK1181). Enabling the feature
+# here costs nothing in the workspace build (store already turns it on) and keeps the crate
+# testable on its own.
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+wordnet-lemmatizer = "0.1"
+winseek-dictnorm = { path = "../dictnorm" }
+log = "0.4"

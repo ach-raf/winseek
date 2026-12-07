@@ -5359,6 +5359,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "winseek-dict"
+version = "0.3.0"
+dependencies = [
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "winseek-dictnorm",
+ "wordnet-lemmatizer",
+]
+
+[[package]]
 name = "winseek-dictnorm"
 version = "0.3.0"
 
@@ -5369,6 +5381,7 @@ dependencies = [
  "quick-xml",
  "rusqlite",
  "sha2 0.11.3",
+ "winseek-dict",
  "winseek-dictnorm",
 ]
 
