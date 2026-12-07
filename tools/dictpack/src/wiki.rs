@@ -89,7 +89,7 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
     let mut unreadable = 0u64;
     stream_jsonl(&raw, |line| {
         seen += 1;
-        if seen % 1_000_000 == 0 {
+        if seen.is_multiple_of(1_000_000) {
             eprintln!("    raw: {seen} lines, {kept} kept");
         }
         let Some(code) = lang_code(line) else {
@@ -115,7 +115,10 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
         let tag = w.tag.clone();
         let path = opts.src.join(format!("{tag}-extract.jsonl.gz"));
         if !path.is_file() {
-            eprintln!("    {tag}: no native edition at {}, English glosses only", path.display());
+            eprintln!(
+                "    {tag}: no native edition at {}, English glosses only",
+                path.display()
+            );
             continue;
         }
         let mut lines = 0u64;
@@ -165,7 +168,8 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
                     .map_err(|e| format!("insert synset_translation {lemma}: {e}"))?;
             }
         }
-        tx.commit().map_err(|e| format!("commit OMW {}: {e}", w.tag))?;
+        tx.commit()
+            .map_err(|e| format!("commit OMW {}: {e}", w.tag))?;
     }
 
     // --- finish: trim, meta, verify-able counts ---
@@ -353,16 +357,14 @@ impl PackWriter {
                 "INSERT INTO sense (entry_id, ord, gloss, gloss_lang, tags, examples, synset)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
             )
-            .and_then(|mut st| st.execute(params![entry_id, ord, gloss, gloss_lang, tags, examples]))
+            .and_then(|mut st| {
+                st.execute(params![entry_id, ord, gloss, gloss_lang, tags, examples])
+            })
             .map_err(|e| format!("sense {gloss}: {e}"))?;
         Ok(true)
     }
 
-    fn add_translations(
-        &self,
-        entry_id: i64,
-        rows: Option<&[WTrans]>,
-    ) -> Result<(), String> {
+    fn add_translations(&self, entry_id: i64, rows: Option<&[WTrans]>) -> Result<(), String> {
         let Some(rows) = rows else {
             return Ok(());
         };
@@ -393,12 +395,7 @@ impl PackWriter {
         Ok(())
     }
 
-    fn add_related(
-        &self,
-        entry_id: i64,
-        rows: Option<&[WRel]>,
-        kind: &str,
-    ) -> Result<(), String> {
+    fn add_related(&self, entry_id: i64, rows: Option<&[WRel]>, kind: &str) -> Result<(), String> {
         let Some(rows) = rows else {
             return Ok(());
         };
@@ -542,7 +539,9 @@ impl PackWriter {
         loop {
             let target = keep.max(1);
             self.conn
-                .execute_batch("DROP TABLE IF EXISTS keep; CREATE TEMP TABLE keep (id INTEGER PRIMARY KEY);")
+                .execute_batch(
+                    "DROP TABLE IF EXISTS keep; CREATE TEMP TABLE keep (id INTEGER PRIMARY KEY);",
+                )
                 .map_err(|e| format!("keep table: {e}"))?;
             self.conn
                 .execute(
@@ -810,7 +809,7 @@ fn examples_text(examples: Option<&[WExample]>) -> String {
         .unwrap_or_default()
         .iter()
         .filter_map(|e| e.text.as_deref())
-        .map(|t| clean(t))
+        .map(clean)
         .filter(|t| !t.is_empty())
         .take(3)
         .collect::<Vec<_>>()
@@ -870,8 +869,7 @@ pub fn clean(input: &str) -> String {
     // Templates, innermost first. A triple brace is a parameter reference (`{{{1}}}`): treat it
     // as a template so the braces cannot survive into the db.
     s = s.replace("{{{", "{{").replace("}}}", "}}");
-    loop {
-        let Some(open) = s.find("{{") else { break };
+    while let Some(open) = s.find("{{") {
         let Some(close) = matching_template(&s[open + 2..]).map(|i| i + open + 2) else {
             s.truncate(open);
             break;
@@ -882,8 +880,7 @@ pub fn clean(input: &str) -> String {
     }
 
     // Wiki links, innermost first: [[a|b]] → b, [[a]] → a.
-    loop {
-        let Some(open) = s.find("[[") else { break };
+    while let Some(open) = s.find("[[") {
         let Some(close) = s[open + 2..].find("]]").map(|i| i + open + 2) else {
             s.truncate(open);
             break;
@@ -1119,7 +1116,10 @@ mod tests {
 
     #[test]
     fn unknown_templates_leave_no_residue() {
-        assert_eq!(clean("of or relating to {{misc|foo|bar}} horses"), "of or relating to horses");
+        assert_eq!(
+            clean("of or relating to {{misc|foo|bar}} horses"),
+            "of or relating to horses"
+        );
         assert_eq!(clean("{{unclosed"), "");
         assert_eq!(clean("{{{x|y}}}"), "");
     }
@@ -1172,8 +1172,12 @@ mod tests {
     #[test]
     fn phonemic_ipa_wins_over_phonetic() {
         let sounds = vec![
-            WSound { ipa: Some("[ʃa]".into()) },
-            WSound { ipa: Some("/ʃa/".into()) },
+            WSound {
+                ipa: Some("[ʃa]".into()),
+            },
+            WSound {
+                ipa: Some("/ʃa/".into()),
+            },
         ];
         assert_eq!(pick_ipa(Some(&sounds)), Some("/ʃa/".into()));
     }
@@ -1186,7 +1190,8 @@ mod tests {
         use flate2::Compression;
         use std::io::Write;
 
-        let dir = std::env::temp_dir().join(format!("winseek-dictpack-wiki-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("winseek-dictpack-wiki-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let src = dir.join("src");
         let packs = dir.join("packs");
@@ -1205,7 +1210,11 @@ mod tests {
             .as_bytes(),
         )
         .unwrap();
-        std::fs::write(src.join("raw-wiktextract-data.jsonl.gz"), gz.finish().unwrap()).unwrap();
+        std::fs::write(
+            src.join("raw-wiktextract-data.jsonl.gz"),
+            gz.finish().unwrap(),
+        )
+        .unwrap();
 
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
         gz.write_all(
@@ -1227,7 +1236,10 @@ mod tests {
         .expect("build the fixture pack");
         assert_eq!(stats.len(), 1);
         assert_eq!(stats[0].tag, "fr");
-        assert_eq!(stats[0].entries, 2, "only the French entries become a French pack");
+        assert_eq!(
+            stats[0].entries, 2,
+            "only the French entries become a French pack"
+        );
         assert!(stats[0].native, "the native edition contributed a gloss");
 
         let info = winseek_dict::schema::check_file(&packs.join("dict-fr.db")).unwrap();
