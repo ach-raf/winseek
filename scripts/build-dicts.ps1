@@ -8,7 +8,7 @@
     powershell -ExecutionPolicy Bypass -File scripts\build-dicts.ps1 -Langs fr,de,ja
     powershell -ExecutionPolicy Bypass -File scripts\build-dicts.ps1 -Langs fr -NoFetch
 
-  `all` is fr,de,es,it,pt,ru,nl,pl,ja,zh,ko. English is the bundled WordNet core
+  `all` is ar,fr,de,es,it,pt,ru,nl,pl,ja,zh,ko. English is the bundled WordNet core
   (app\src-tauri\resources\dict-en.db), not a Wiktextract pack, and is rebuilt only when
   `en` or `all` is requested.
 
@@ -31,7 +31,7 @@ $En = Join-Path $Root 'app\src-tauri\resources\dict-en.db'
 $Packer = Join-Path $Root 'tools\dictpack'
 
 if ($Langs -contains 'all') {
-    $Langs = @('fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
+    $Langs = @('ar', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
 }
 $buildEn = $Langs -contains 'en'
 $packLangs = $Langs | Where-Object { $_ -ne 'en' }

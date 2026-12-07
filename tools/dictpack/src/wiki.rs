@@ -187,6 +187,7 @@ pub fn build(opts: &Options) -> Result<Vec<PackStat>, String> {
 fn omw_code_for(tag: &str) -> String {
     match tag {
         "zh" => "cmn".to_string(),
+        "ar" => "arb".to_string(),
         other => other.to_string(),
     }
 }

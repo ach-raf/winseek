@@ -36,7 +36,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Src = Join-Path $Root 'build\dict-src'
 
 if ($Langs -contains 'all') {
-    $Langs = @('fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
+    $Langs = @('ar', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
 }
 
 function Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
@@ -46,6 +46,7 @@ function Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 $Pinned = @{
     'wn30.tar.gz'                   = '658b1ba191f5f98c2e9bae3e25c186013158f30ef779f191d2a44e5d25046dc8'
     'cmudict.dict'                  = '81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22'
+    "omw-arb-1.4.tar.xz"            = '74b19cf2d580f77132e7964e1e0038d9c5bd447ca75dee3a47f1b8fafb55a45b'
     'omw-fr-1.4.tar.xz'             = 'cd17fedcff0f7513f75e785759f03b4705ae1392d48fe97dacdca422de05515f'
     'omw-es-1.4.tar.xz'             = 'cbf8a93a4d4f79703875c1c4388902539ff4830f427a4129f34e84479410f27f'
     'omw-it-1.4.tar.xz'             = '77556a2b6421c6964403c808b9c66c28217547676631741e55031caac13cf650'
@@ -84,7 +85,7 @@ function Expand-Source($name) {
 
 New-Item -ItemType Directory -Path $Src -Force | Out-Null
 
-$OmwDir = @{ fr = 'fr'; es = 'es'; it = 'it'; nl = 'nl'; pl = 'pl'; ja = 'ja'; zh = 'cmn' }
+$OmwDir = @{ ar = 'arb'; fr = 'fr'; es = 'es'; it = 'it'; nl = 'nl'; pl = 'pl'; ja = 'ja'; zh = 'cmn' }
 
 # --- the source list: every URL is written out, never derived from a guessed pattern ---
 $Downloads = @(
