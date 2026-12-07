@@ -901,12 +901,18 @@ where
     Ok(())
 }
 
-/// The top-level `lang_code` of a JSONL line, without parsing the whole object.
+/// The top-level `lang_code` of a JSONL line, without parsing the whole object. The blob is
+/// pretty-printed (`"lang_code": "fr"`), so the colon-space must be skipped, not assumed away.
 fn lang_code(line: &[u8]) -> Option<&str> {
-    const MARK: &[u8] = b"\"lang_code\":\"";
+    const MARK: &[u8] = b"\"lang_code\"";
     let at = line.windows(MARK.len()).position(|w| w == MARK)? + MARK.len();
-    let end = line[at..].iter().position(|b| *b == b'"')? + at;
-    std::str::from_utf8(&line[at..end]).ok()
+    let rest = &line[at..];
+    let colon = rest.iter().position(|b| *b == b':')? + 1;
+    let rest = &rest[colon..];
+    let quote = rest.iter().position(|b| *b == b'"')? + 1;
+    let body = &rest[quote..];
+    let end = body.iter().position(|b| *b == b'"')?;
+    std::str::from_utf8(&body[..end]).ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1405,6 +1411,9 @@ mod tests {
     fn language_codes_come_from_the_top_level_field() {
         let line = br#"{"word":"chat","lang":"French","lang_code":"fr","pos":"noun"}"#;
         assert_eq!(lang_code(line), Some("fr"));
+        // The shipped blob is pretty-printed with a space after the colon.
+        let pretty = br#"{"word": "chat", "lang": "French", "lang_code": "fr", "pos": "noun"}"#;
+        assert_eq!(lang_code(pretty), Some("fr"));
         assert_eq!(lang_code(br#"{"word":"x"}"#), None);
     }
 

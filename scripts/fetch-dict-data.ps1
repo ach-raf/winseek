@@ -35,6 +35,9 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Src = Join-Path $Root 'build\dict-src'
 
+# `-File script.ps1 -Langs a,b,c` binds the whole list as ONE string; split before use.
+$Langs = $Langs | ForEach-Object { $_ -split ',' } | Where-Object { $_ }
+
 if ($Langs -contains 'all') {
     $Langs = @('ar', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
 }
