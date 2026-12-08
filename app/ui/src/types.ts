@@ -779,6 +779,14 @@ export interface Backend {
   dictRemove(lang: string): Promise<Catalog>;
   /** Open the folder the packs live in (manual installs and removals). */
   dictOpenFolder(): Promise<void>;
+  /** The starred words, newest first (bounded 500). */
+  dictVocabList(): Promise<string[]>;
+  /** Star / unstar a word; answers with the whole list. */
+  dictVocabToggle(word: string): Promise<string[]>;
+  /** Words looked up recently (hits only, newest first, bounded 50). */
+  dictRecentList(): Promise<string[]>;
+  /** The English word of the day for the UI's local `YYYY-MM-DD`. */
+  dictWordOfDay(date: string): Promise<string | null>;
   // ---- launcher ----
   launchSearch(query: string, limit: number): Promise<LaunchHit[]>;
   /** Totals of the query per type chip, in the order of `kinds` — one call for all of them. */

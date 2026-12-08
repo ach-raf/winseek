@@ -178,6 +178,10 @@ function tauriBackend(t: TauriGlobal): Backend {
     dictRemove: (lang) => inv<Catalog>("dict_remove", { lang }),
     onDictProgress: (cb) => t.event.listen<DictProgress>("dict-progress", (e) => cb(e.payload)),
     dictOpenFolder: () => inv("dict_open_folder"),
+    dictVocabList: () => inv<string[]>("dict_vocab_list"),
+    dictVocabToggle: (word) => inv<string[]>("dict_vocab_toggle", { word }),
+    dictRecentList: () => inv<string[]>("dict_recent_list"),
+    dictWordOfDay: (date) => inv<string | null>("dict_word_of_day", { date }),
     libraryDims: (paths) => inv<([number, number] | null)[]>("library_dims", { paths }),
   };
 }

@@ -36,13 +36,31 @@ export function GlossLinks({ text, linked, onWord }: { text: string; linked: Set
   );
 }
 
+/** The star in the card header: one word, saved or not (Dictionary.app's vocabulary list). */
+function StarButton({ on, toggle, word }: { on: boolean; toggle: () => void; word: string }) {
+  return (
+    <button type="button" className={"dstar" + (on ? " on" : "")} tabIndex={-1} aria-pressed={on}
+            title={on ? `Remove “${word}” from Saved words` : `Save “${word}”`}
+            aria-label={on ? `Remove ${word} from Saved words` : `Save ${word}`}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => { e.stopPropagation(); toggle(); }}>
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden
+           fill={on ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round">
+        <path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z" />
+      </svg>
+    </button>
+  );
+}
+
 /** One source's answer: headword, IPA, chip, `via_form`, senses (two unless `open`), and —
  *  expanded — examples, cross-reference words, related words, translations and the licence. */
-export function SourcePane({ hit, word, open, onToggle, onWord, hint = true }: {
+export function SourcePane({ hit, word, open, onToggle, onWord, hint = true, star }: {
   hit: SourceHit; word: string; open: boolean;
   onToggle?: () => void; onWord?: (word: string) => void;
   /** The popup's "Space expands" hint; the full-window stack has nothing to toggle. */
   hint?: boolean;
+  /** Star state + action for the header (the word is saved by headword). */
+  star?: { on: boolean; toggle: () => void };
 }) {
   const entries = hit.entries;
   const first = entries[0];
@@ -58,11 +76,12 @@ export function SourcePane({ hit, word, open, onToggle, onWord, hint = true }: {
         {first?.ipa && <span className="dipa">/{first.ipa}/</span>}
         <span className="dfrom">{sourceChip(hit)}</span>
         {hit.via_form && <span className="dfrom">{hit.via_form} → <b>{first?.headword}</b></span>}
-        {hint && (
+        {hint ? (
           <span className="dhint" onClick={onToggle ? (e) => { e.stopPropagation(); onToggle(); } : undefined}>
             {open ? "Space collapses" : `${all.length} sense${all.length === 1 ? "" : "s"} · Space expands`}
           </span>
-        )}
+        ) : <span className="dhint" />}
+        {star && <StarButton on={star.on} toggle={star.toggle} word={first?.headword ?? word} />}
       </div>
       {senses.map((s, j) => (
         <div className="dsense" key={j}>
@@ -111,10 +130,11 @@ export function MissBody({ word, suggestions, onWord }: {
 }
 
 /** The popup card's body: the first source with a hit, otherwise the miss card. */
-export function DefinitionBody({ result, open, onToggle, onWord }: {
+export function DefinitionBody({ result, open, onToggle, onWord, star }: {
   result: DictResult; open: boolean; onToggle?: () => void; onWord?: (word: string) => void;
+  star?: { on: boolean; toggle: () => void };
 }) {
   const hit = result.sources[0];
   if (!hit) return <MissBody word={result.word} suggestions={result.suggestions} onWord={onWord} />;
-  return <SourcePane hit={hit} word={result.word} open={open} onToggle={onToggle} onWord={onWord} />;
+  return <SourcePane hit={hit} word={result.word} open={open} onToggle={onToggle} onWord={onWord} star={star} />;
 }

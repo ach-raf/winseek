@@ -843,13 +843,15 @@ export type { SettingsSection };
  *  from an older schema shows `Update`: it is never opened, so it cannot answer half-right.
  *  The first enabled source is the one the popup answers from; order and enablement are
  *  persisted through `dict_set_sources`, and every row re-renders from its answer. */
-function DictionarySection({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
+function DictionarySection({ backend, onError, onDictionary }: { backend: Backend; onError: (e: unknown) => void; onDictionary?: () => void }) {
   const [cat, setCat] = useState<Catalog | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [prog, setProg] = useState<DictProgress | null>(null);
   const [lic, setLic] = useState<string | null>(null);
   const [drag, setDrag] = useState<string | null>(null);
+  const [saved, setSaved] = useState<number | null>(null);
   useEffect(() => { backend.dictCatalog().then(setCat).catch(onError); }, [backend, onError]);
+  useEffect(() => { backend.dictVocabList().then((w) => setSaved(w.length)).catch(() => setSaved(0)); }, [backend]);
   useEffect(() => {
     let off = () => {};
     let dead = false;
@@ -957,6 +959,11 @@ function DictionarySection({ backend, onError }: { backend: Backend; onError: (e
       <Grp id="dict-folder" title="Storage" note="Packs are ordinary files here. You can also drop dict-<lang>.db in yourself.">
         <Row title="Dictionary folder" desc={cat?.folder ?? ""}>
           <button className="gbtn" onClick={() => void backend.dictOpenFolder().catch(onError)}>Open</button>
+        </Row>
+      </Grp>
+      <Grp id="dict-vocab" title="Saved words" note="Star a word on its card to keep it. Saved words and recent lookups live in the Dictionary page, newest first.">
+        <Row title="Saved words" desc={saved === null ? "Reading saved words…" : saved === 0 ? "Nothing starred yet" : `${saved} starred`}>
+          <button className="gbtn" onClick={() => onDictionary?.()}>Open</button>
         </Row>
       </Grp>
     </>
@@ -1078,13 +1085,15 @@ function LauncherSection({ backend, onError }: { backend: Backend; onError: (e: 
   );
 }
 
-export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExcluded, onPause, onSetup, onClose, onHide: _onHide, onLibrary, section, onSection, onError, embedded, chrome, escHint = "back to search" }: {
+export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExcluded, onPause, onSetup, onClose, onHide: _onHide, onLibrary, onDictionary, section, onSection, onError, embedded, chrome, escHint = "back to search" }: {
   backend: Backend; t1: Tier1Status | null; models: Models;
   onFolders: (include: string[]) => void; onRemoveFolder: (path: string) => void;
   /** Save a whole new skipped-folders list; `msg` is the toast when already-indexed files are forgotten. */
   onExcluded: (list: string[], msg: string) => void; onPause: (p: boolean) => void;
   /** onClose: back to search. onHide: hide the whole popup. */
   onSetup: () => void; onClose: () => void; onHide: () => void; onLibrary: () => void;
+  /** Jump to the Dictionary page (Saved words). Omitted where there is no page to jump to. */
+  onDictionary?: () => void;
   section: SettingsSection; onSection: (s: SettingsSection) => void; onError: (e: unknown) => void;
   /** Rendered in the full window beside the sidebar: no back button. */
   embedded?: boolean;
@@ -1262,7 +1271,7 @@ export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExc
             </>
           )}
           {section === "launcher" && <LauncherSection backend={backend} onError={onError} />}
-          {section === "dictionary" && <DictionarySection backend={backend} onError={onError} />}
+          {section === "dictionary" && <DictionarySection backend={backend} onError={onError} onDictionary={onDictionary} />}
           {section === "agents" && <AgentsSection backend={backend} onError={onError} />}
           {section === "general" && (
             <>

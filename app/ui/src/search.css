@@ -454,3 +454,19 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
   text-transform: uppercase; color: var(--fg3); }
 .dnav { display: inline-flex; gap: 4px; }
 .dnav svg.flip { transform: rotate(180deg); }
+
+/* Saved words, recent lookups and the word of the day: the Dictionary page's empty state. */
+.dict-empty { padding: var(--sp-4) 12px; display: flex; flex-direction: column; gap: 24px; }
+.dict-block h3 { margin: 0 0 10px; display: flex; align-items: baseline; gap: 8px; font-size: 0.6875rem;
+  font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--fg3); }
+.dict-block h3 i { font-style: normal; font-variant-numeric: tabular-nums; font-weight: 500; opacity: .7; }
+.dcloud { display: flex; flex-wrap: wrap; gap: 8px; }
+.dchip { height: 30px; padding: 0 13px; border-radius: 999px; background: var(--hover);
+  font-size: 0.8125rem; color: var(--fg2); }
+.dchip:hover { color: var(--fg); background: color-mix(in oklab, var(--fg) 10%, transparent); }
+.dchip.wod { height: 44px; padding: 0 20px; font-size: 1.125rem; font-weight: 600; color: var(--fg);
+  background: var(--bg2); border: var(--card-border); box-shadow: var(--card-shadow); }
+/* the star sits at the end of the header, quiet until hovered or saved */
+.dhead .dstar { display: inline-flex; align-self: center; padding: 3px; border-radius: 7px; color: var(--fg3); }
+.dhead .dstar:hover { color: var(--fg); background: var(--hover); }
+.dhead .dstar.on { color: var(--acc); }

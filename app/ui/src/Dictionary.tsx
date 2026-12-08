@@ -10,13 +10,16 @@ import { IChevL, ISearch } from "./icons";
 /** History depth: enough to retrace a reading session, cleared when the app exits (memory only). */
 export const DICT_HISTORY = 50;
 
-export default function Dictionary({ backend, active = true, ask, chrome, onBack, onError }: {
+export default function Dictionary({ backend, active = true, ask, chrome, vocab, onStar, onBack, onError }: {
   backend: Backend;
   /** The page is visible; a hidden page owns no keys. */
   active?: boolean;
   /** A lookup the popup asked for ("+N more sources"); `seq` makes the same word ask again. */
   ask?: { word: string; seq: number } | null;
   chrome?: ReactNode;
+  /** Saved words (newest first) and the one write path for starring. */
+  vocab: string[];
+  onStar: (word: string) => void;
   onBack?: () => void;
   onError?: (e: unknown) => void;
 }) {
@@ -25,6 +28,8 @@ export default function Dictionary({ backend, active = true, ask, chrome, onBack
   const [res, setRes] = useState<DictResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [only, setOnly] = useState<string | null>(null);
+  const [recent, setRecent] = useState<string[]>([]);
+  const [wod, setWod] = useState<string | null>(null);
   const [nav, setNav] = useState<{ words: string[]; at: number }>({ words: [], at: -1 });
   const inputRef = useRef<HTMLInputElement>(null);
   const lastSeq = useRef(0);
@@ -69,11 +74,29 @@ export default function Dictionary({ backend, active = true, ask, chrome, onBack
     setLoading(true);
     const t = window.setTimeout(() => {
       backend.dictLookup(w)
-        .then((r) => { if (!dead) { setRes(r); setLoading(false); } })
+        .then((r) => {
+          if (dead) return;
+          setRes(r);
+          setLoading(false);
+          // The backend remembers a hit as a recent lookup; re-read so the empty state agrees.
+          backend.dictRecentList().then((list) => { if (!dead) setRecent(list); }).catch(() => {});
+        })
         .catch((e: unknown) => { if (!dead) { setRes(null); setLoading(false); onError?.(e); } });
     }, 120);
     return () => { dead = true; window.clearTimeout(t); };
   }, [backend, word, onError]);
+
+  // The word of the day is the pack's answer for the UI's local date: stable all day, and the
+  // same word on every machine that has the same English pack.
+  useEffect(() => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    let dead = false;
+    backend.dictWordOfDay(date).then((w) => { if (!dead) setWod(w); }).catch(onError);
+    backend.dictRecentList().then((list) => { if (!dead) setRecent(list); }).catch(onError);
+    return () => { dead = true; };
+  }, [backend, onError]);
 
   const sources = res?.sources ?? [];
   const shown = useMemo(() => sources.filter((s) => only === null || s.lang === only), [sources, only]);
@@ -129,10 +152,36 @@ export default function Dictionary({ backend, active = true, ask, chrome, onBack
       </div>
       <main className="lib-body dict-body">
         {!word && (
-          <div className="none">
-            <b>Look up a word</b>
-            Type a word above, or pick one from a definition. English is built in; every other
-            language answers once its pack is installed.
+          <div className="dict-empty">
+            {wod && (
+              <section className="dict-block">
+                <h3>Word of the day</h3>
+                <button className="dchip wod" onClick={() => go(wod)}>{wod}</button>
+              </section>
+            )}
+            {vocab.length > 0 && (
+              <section className="dict-block">
+                <h3>Saved words<i>{vocab.length}</i></h3>
+                <div className="dcloud">{vocab.map((w) => (
+                  <button key={w} className="dchip" onClick={() => go(w)}>{w}</button>
+                ))}</div>
+              </section>
+            )}
+            {recent.length > 0 && (
+              <section className="dict-block">
+                <h3>Recent<i>{recent.length}</i></h3>
+                <div className="dcloud">{recent.map((w) => (
+                  <button key={w} className="dchip" onClick={() => go(w)}>{w}</button>
+                ))}</div>
+              </section>
+            )}
+            {wod === null && vocab.length === 0 && recent.length === 0 && (
+              <div className="none">
+                <b>Look up a word</b>
+                Type a word above, or pick one from a definition. English is built in; every other
+                language answers once its pack is installed.
+              </div>
+            )}
           </div>
         )}
         {word && loading && !res && <div className="none"><span className="spin" aria-label="Looking up" /><b>Looking up “{word}”…</b></div>}
@@ -153,12 +202,16 @@ export default function Dictionary({ backend, active = true, ask, chrome, onBack
                 ))}
               </div>
             )}
-            {shown.map((s) => (
-              <article className="defn dictpane" key={s.lang}>
-                <div className="dpanetop">{s.name} · {s.lang.toUpperCase()} · {s.kind}</div>
-                <SourcePane hit={s} word={res?.word ?? word} open onWord={go} hint={false} />
-              </article>
-            ))}
+            {shown.map((s) => {
+              const head = s.entries[0]?.headword ?? res?.word ?? word;
+              return (
+                <article className="defn dictpane" key={s.lang}>
+                  <div className="dpanetop">{s.name} · {s.lang.toUpperCase()} · {s.kind}</div>
+                  <SourcePane hit={s} word={res?.word ?? word} open onWord={go} hint={false}
+                              star={{ on: vocab.some((v) => v.toLowerCase() === head.toLowerCase()), toggle: () => onStar(head) }} />
+                </article>
+              );
+            })}
           </>
         )}
       </main>

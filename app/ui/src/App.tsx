@@ -506,6 +506,10 @@ export default function App({ backend }: { backend: Backend }) {
   );
   const [defn, setDefn] = useState<DictResult | null>(null);
   const [defOpen, setDefOpen] = useState(false);
+  // Saved words: one list, loaded once, replaced whole by every toggle (the backend answers with
+  // the new list, so the card, the Dictionary page and Settings cannot disagree).
+  const [vocab, setVocab] = useState<string[]>([]);
+  useEffect(() => { backend.dictVocabList().then(setVocab).catch(() => {}); }, [backend]);
   useEffect(() => {
     if (!dictQuery) { setDefn(null); setDefOpen(false); return; }
     let dead = false;
@@ -932,6 +936,11 @@ export default function App({ backend }: { backend: Backend }) {
     flash(errText(e), false, 3500);
   }, [flash]);
 
+  /** Star / unstar a word: the backend answers with the whole list, which becomes the state. */
+  const toggleStar = useCallback((word: string) => {
+    backend.dictVocabToggle(word).then(setVocab).catch(fail);
+  }, [backend, fail]);
+
   // Window drag: the bars are the handle (popup search bar, full-window top bar and side rail —
   // Settings / Library pages bring their own .tbar, so they drag the same way). A press on the bar
   // background starts the native drag right away, like a titlebar; buttons and inputs keep their
@@ -965,6 +974,13 @@ export default function App({ backend }: { backend: Backend }) {
     goPage("dictionary");
     backend.viewSetCurrent("full").then(setViewMode).catch(fail);
   }, [backend, defn, fail, goPage]);
+
+  /** Settings' "Open" on Saved words: the page as it was (it keeps its own word and history). */
+  const openDictionary = useCallback(() => {
+    setDictSeen(true);
+    goPage("dictionary");
+    if (!full) backend.viewSetCurrent("full").then(setViewMode).catch(fail);
+  }, [backend, fail, full, goPage]);
   /** Settings opened straight on the Status section (tray item, Ctrl+Shift+L). */
   const openStatus = useCallback(() => {
     setSetupOpen(false);
@@ -1843,7 +1859,7 @@ export default function App({ backend }: { backend: Backend }) {
   }), [ov.nav, ovGo, act, launchAct, launchOnce, openMenu, openSemMenu, onRowDown, doRename, refocus, backend, fail]);
   const showList = !overview;
   const waitingSem = overview && sem.query !== parsed.text.trim() && parsed.text.trim().length >= 2 && !!t1 && t1.state !== "unavailable";
-  const pvPane = !showPanel && !!pv && !!current;
+  const pvPane = !showPanel && !!pv && !!current && !ovItem?.def && ovItem?.calc === undefined;
   const quickLook = pvOpen && pvPane;
 
   // Result stat in the search bar: "N results · 0.4 ms" (not on home).
@@ -2181,6 +2197,7 @@ export default function App({ backend }: { backend: Backend }) {
   ) : settingsOpen ? (
     <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onExcluded={setExcluded} onPause={pauseIndexing}
               onSetup={openSetup} onClose={closeSettings} onHide={() => void backend.hide()} onLibrary={openLibrary}
+              onDictionary={openDictionary}
               section={settingsSection} onSection={setSettingsSection} onError={fail} />
   ) : (
     <FirstRun
@@ -2295,7 +2312,11 @@ export default function App({ backend }: { backend: Backend }) {
                         handlers={ovHandlers} onExpand={(id) => { if (id !== "top") setExpand(id as Expand); refocus(); }} onBack={() => { setExpand(null); refocus(); }} onToggleWeak={() => { setWeakOpen((o) => !o); refocus(); }} onToggleFold={(id) => { toggleKindFold(id.slice(2)); refocus(); }} scrollRef={ovRef} armed={armed} lead={qsug}
                         defOpen={defOpen} onDefToggle={() => setDefOpen((v) => !v)}
                         onDefWord={(w) => { histAt.current = -1; setQuery(/\s/.test(w) ? `define ${w}` : w); inputRef.current?.focus(); }}
-                        onDefMore={openDictFull} />
+                        onDefMore={openDictFull}
+                        defStar={defn && dictHasHit(defn) ? {
+                          on: vocab.some((v) => v.toLowerCase() === (defn.sources[0]?.entries[0]?.headword ?? defn.word).toLowerCase()),
+                          toggle: () => toggleStar(defn.sources[0]?.entries[0]?.headword ?? defn.word),
+                        } : undefined} />
             ) : loaded && !waitingSem ? (
               <div className="none">
                 {meaningScope && parsed.text.trim().length < 2
@@ -2315,7 +2336,11 @@ export default function App({ backend }: { backend: Backend }) {
                      onOpen={() => void act("open", pv!.hit)} onReveal={() => void act("reveal", pv!.hit)} onCopyPath={() => void act("copy", pv!.hit)} />
           ) : (
             <aside className="pv-none">
-              {ovItem?.calc !== undefined
+              {ovItem?.def
+                ? (dictHasHit(ovItem.def)
+                    ? <div className="none"><b>Definition</b>Enter copies it. The Dictionary page shows every source that has this word.</div>
+                    : <div className="none"><b>No entry for “{ovItem.def.word}”</b>Pick a suggestion, or keep typing.</div>)
+                : ovItem?.calc !== undefined
                 ? <div className="none"><b>Calculator</b>Press Enter to copy the result.</div>
                 : isLaunchSel && ovItem?.launch
                 ? <LaunchPreview backend={backend} l={ovItem.launch} />
@@ -2350,12 +2375,14 @@ export default function App({ backend }: { backend: Backend }) {
         <div className="main-col">
           <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onExcluded={setExcluded} onPause={pauseIndexing}
                     onSetup={openSetup} onClose={closeSettings} onHide={() => void backend.hide()} onLibrary={() => goPage("timeline")}
+                    onDictionary={openDictionary}
                     section={settingsSection} onSection={setSettingsSection} onError={fail} embedded chrome={winControls} />
         </div>
       )}
       {full && dictSeen && (
         <div className="main-col" hidden={page !== "dictionary"}>
           <Dictionary backend={backend} active={page === "dictionary"} ask={dictAsk} chrome={winControls}
+                      vocab={vocab} onStar={toggleStar}
                       onBack={() => { goPage("search"); refocus(); }} onError={fail} />
         </div>
       )}

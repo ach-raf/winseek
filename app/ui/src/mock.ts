@@ -815,6 +815,10 @@ const mockSources: SourceRow[] = [
 const mockCfg: SourceCfg = { version: 1, order: ["en", "fr", "es"], enabled: ["en"] };
 /** Browser preview of `dict-progress`: Settings sees a download move, not jump from idle to done. */
 const dictProgressCbs = new Set<(p: DictProgress) => void>();
+// Saved words / recent lookups / word of the day, in memory for the preview.
+const mockVocab = ["serendipity", "cheval"];
+const mockRecent = ["bank", "chevaux"];
+const MOCK_WOD = "serendipity";
 
 export const mockBackend: Backend = {
   async kindCounts(query, kinds) {
@@ -1524,6 +1528,17 @@ export const mockBackend: Backend = {
     return this.dictCatalog();
   },
   async dictOpenFolder() {},
+  async dictVocabList() { return [...mockVocab]; },
+  async dictVocabToggle(word) {
+    const key = word.trim().toLowerCase();
+    if (!key) return [...mockVocab];
+    const at = mockVocab.findIndex((w) => w.toLowerCase() === key);
+    if (at >= 0) mockVocab.splice(at, 1);
+    else mockVocab.unshift(word.trim());
+    return [...mockVocab];
+  },
+  async dictRecentList() { return [...mockRecent]; },
+  async dictWordOfDay() { return MOCK_WOD; },
   async onOpenStatus() { return () => {}; },
   async onUpdateState() { return () => {}; },
 };
