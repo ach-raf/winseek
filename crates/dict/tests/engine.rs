@@ -10,15 +10,15 @@ fn empty_pack() -> PackSpec {
     PackSpec::new("en", "English", "builtin")
 }
 
-/// The bundled English pack for tests that only care about other sources.
-fn builtin(dir: &TmpDir) -> std::path::PathBuf {
-    empty_pack().write(&dir.path)
+/// The English core pack, for tests that only care about other sources.
+fn builtin(dir: &TmpDir) {
+    empty_pack().write(&dir.path);
 }
 
 #[test]
 fn exact_hit_returns_every_sense_in_order() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
     PackSpec::new("fr", "French", "language")
         .entry(
             EntrySpec::new("cheval", "n")
@@ -27,7 +27,7 @@ fn exact_hit_returns_every_sense_in_order() {
         )
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("cheval");
 
     assert_eq!(result.norm, "cheval");
@@ -50,7 +50,7 @@ fn exact_hit_returns_every_sense_in_order() {
 #[test]
 fn homographs_sort_by_part_of_speech_then_frequency() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("bank", "v").sense("to tilt").freq(1))
         .entry(
             EntrySpec::new("bank", "n")
@@ -59,7 +59,7 @@ fn homographs_sort_by_part_of_speech_then_frequency() {
         )
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("bank");
     let entries = &result.sources[0].entries;
 
@@ -73,7 +73,7 @@ fn homographs_sort_by_part_of_speech_then_frequency() {
 #[test]
 fn an_inflected_form_hit_marks_via_form() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
     PackSpec::new("fr", "French", "language")
         .entry(
             EntrySpec::new("cheval", "n")
@@ -82,7 +82,7 @@ fn an_inflected_form_hit_marks_via_form() {
         )
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("chevaux");
 
     assert_eq!(result.sources.len(), 1);
@@ -94,11 +94,11 @@ fn an_inflected_form_hit_marks_via_form() {
 #[test]
 fn english_morphy_finds_the_lemma() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("run", "v").sense("move fast on foot"))
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("ran");
 
     assert_eq!(result.sources.len(), 1, "ran must lemmatize to run");
@@ -112,12 +112,12 @@ fn english_morphy_finds_the_lemma() {
 #[test]
 fn a_repeated_lookup_comes_back_identical_from_the_cache() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
     PackSpec::new("fr", "French", "language")
         .entry(EntrySpec::new("cheval", "n").sense("a horse"))
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let first = engine.lookup("cheval");
     let second = engine.lookup("cheval");
 
@@ -131,7 +131,7 @@ fn a_repeated_lookup_comes_back_identical_from_the_cache() {
 #[test]
 fn suggestions_are_prefix_matches_ordered_and_deduped_across_sources() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("running", "v").sense("moving").freq(5))
         .entry(EntrySpec::new("runner", "n").sense("one who runs").freq(0))
         .write(&dir.path);
@@ -140,7 +140,7 @@ fn suggestions_are_prefix_matches_ordered_and_deduped_across_sources() {
         .entry(EntrySpec::new("runny", "a").sense("fluide").freq(2))
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("runn");
 
     assert!(result.sources.is_empty());
@@ -153,9 +153,9 @@ fn suggestions_are_prefix_matches_ordered_and_deduped_across_sources() {
 #[test]
 fn a_word_no_source_knows_returns_empty_sources_and_no_suggestions() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("zzzzqq");
 
     assert!(result.sources.is_empty());
@@ -165,14 +165,14 @@ fn a_word_no_source_knows_returns_empty_sources_and_no_suggestions() {
 #[test]
 fn a_v2_pack_is_refused_by_schema_not_by_file_presence() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
     let mut old = PackSpec::new("fr", "French", "language");
     old.schema = "2".to_string();
     let old_path = old
         .entry(EntrySpec::new("cheval", "n").sense("a horse"))
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
 
     assert!(
         !engine.catalog().sources.iter().any(|s| s.lang == "fr"),
@@ -187,7 +187,7 @@ fn a_v2_pack_is_refused_by_schema_not_by_file_presence() {
 #[test]
 fn sources_answer_in_the_users_order() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
     PackSpec::new("fr", "French", "language")
         .entry(EntrySpec::new("gift", "n").sense("poison"))
         .write(&dir.path);
@@ -196,7 +196,7 @@ fn sources_answer_in_the_users_order() {
         .write(&dir.path);
     write_cfg(&dir.path, &["en", "de", "fr"], &["en", "de", "fr"]);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("gift");
 
     assert_eq!(result.sources.len(), 2);
@@ -207,7 +207,7 @@ fn sources_answer_in_the_users_order() {
 #[test]
 fn a_disabled_source_is_not_queried() {
     let dir = TmpDir::new();
-    let en = builtin(&dir);
+    builtin(&dir);
     PackSpec::new("fr", "French", "language")
         .entry(EntrySpec::new("gift", "n").sense("poison"))
         .write(&dir.path);
@@ -216,7 +216,7 @@ fn a_disabled_source_is_not_queried() {
         .write(&dir.path);
     write_cfg(&dir.path, &["en", "fr", "de"], &["fr"]);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let result = engine.lookup("gift");
 
     assert_eq!(result.sources.len(), 1);
@@ -229,7 +229,7 @@ fn a_disabled_source_is_not_queried() {
 #[test]
 fn set_sources_persists_and_reorders() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("gift", "n").sense("a present"))
         .write(&dir.path);
     PackSpec::new("fr", "French", "language")
@@ -239,7 +239,7 @@ fn set_sources_persists_and_reorders() {
         .entry(EntrySpec::new("gift", "n").sense("poison (German)"))
         .write(&dir.path);
 
-    let mut engine = Engine::open(&dir.path, &en);
+    let mut engine = Engine::open(&dir.path);
     let catalog = engine.set_sources(SourceCfg {
         version: 1,
         order: vec!["de".into(), "fr".into(), "en".into()],
@@ -249,7 +249,7 @@ fn set_sources_persists_and_reorders() {
     assert_eq!(catalog.cfg.enabled, vec!["de", "fr"]);
 
     // A second engine reads the file the first one wrote.
-    let reopened = Engine::open(&dir.path, &en);
+    let reopened = Engine::open(&dir.path);
     let result = reopened.lookup("gift");
     assert_eq!(result.sources[0].lang, "de");
     assert_eq!(
@@ -262,7 +262,7 @@ fn set_sources_persists_and_reorders() {
 #[test]
 fn translations_are_attached_in_both_directions() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("horse", "n").sense_with(
             "a large animal",
             &["the horse ran"],
@@ -279,7 +279,7 @@ fn translations_are_attached_in_both_directions() {
         .write(&dir.path);
     write_cfg(&dir.path, &["en", "fr"], &["en", "fr"]);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
 
     // English headword: the French lemma from the pack's translation table and OMW row.
     let english = engine.lookup("horse");
@@ -307,7 +307,7 @@ fn translations_are_attached_in_both_directions() {
 #[test]
 fn related_words_and_examples_survive_the_read_path() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(
             EntrySpec::new("run", "v")
                 .sense_with("move fast", &["she ran home", "run!"], "00001740-v")
@@ -316,7 +316,7 @@ fn related_words_and_examples_survive_the_read_path() {
         )
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let entry = &engine.lookup("run").sources[0].entries[0];
 
     assert_eq!(entry.ipa.as_deref(), Some("rʌn"));
@@ -329,13 +329,13 @@ fn related_words_and_examples_survive_the_read_path() {
 #[test]
 fn gloss_words_that_are_headwords_come_back_as_cross_references() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("bank", "n").sense("a financial institution that holds money"))
         .entry(EntrySpec::new("financial", "a").sense("about money"))
         .entry(EntrySpec::new("money", "n").sense("coins and notes"))
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     let hit = &engine.lookup("bank").sources[0];
 
     // Words the pack answers for, in gloss order; ordinary words and stopwords stay plain.
@@ -346,11 +346,11 @@ fn gloss_words_that_are_headwords_come_back_as_cross_references() {
 #[test]
 fn a_gloss_with_no_known_words_has_no_cross_references() {
     let dir = TmpDir::new();
-    let en = PackSpec::new("en", "English", "builtin")
+    PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("zzz", "n").sense("qwerty uiop"))
         .write(&dir.path);
 
-    let engine = Engine::open(&dir.path, &en);
+    let engine = Engine::open(&dir.path);
     assert!(engine.lookup("zzz").sources[0].linked.is_empty());
 }
 
@@ -361,8 +361,8 @@ fn the_word_of_the_day_is_stable_for_a_date_and_part_of_the_common_words() {
         pack = pack.entry(EntrySpec::new(&format!("w{i:02}"), "n").freq(i));
     }
     let dir = TmpDir::new();
-    let en = pack.write(&dir.path);
-    let engine = Engine::open(&dir.path, &en);
+    pack.write(&dir.path);
+    let engine = Engine::open(&dir.path);
 
     let first = engine.word_of_day("2026-12-08").expect("a word of the day");
     assert_eq!(

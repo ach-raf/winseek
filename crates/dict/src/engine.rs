@@ -125,9 +125,9 @@ pub struct Catalog {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceRow {
     /// The config key: the language for a built or downloaded pack (`en`, `fr`), the file stem
-    /// for an imported one (`dict-imp-websters-1913`). Two dictionaries in one language — a
-    /// built English core plus an imported Webster's — are two sources, so config keys on this,
-    /// never on `lang`.
+    /// for an imported one (`dict-imp-websters-1913`). Two dictionaries in one language — the
+    /// English core plus an imported Webster's — are two sources, so config keys on this, never
+    /// on `lang`.
     pub id: String,
     pub lang: String,
     pub name: String,
@@ -157,7 +157,6 @@ impl Pack {
 
 pub struct Engine {
     root: PathBuf,
-    builtin: PathBuf,
     packs: Vec<Pack>,
     cfg: SourceCfg,
     cache: RefCell<VecDeque<(String, DictResult)>>,
@@ -165,12 +164,12 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Open the bundled English pack plus every schema-v3 pack under `root`, honouring
-    /// `root/dicts.json`. A pack that is not schema 3 is logged and skipped; it never answers.
-    pub fn open(root: &Path, builtin_en: &Path) -> Engine {
+    /// Open every schema-v3 pack under `root`, honouring `root/dicts.json`. Every pack is a
+    /// download or an import — English included: the installer ships no dictionary data. A pack
+    /// that is not schema 3 is logged and skipped; it never answers.
+    pub fn open(root: &Path) -> Engine {
         let mut engine = Engine {
             root: root.to_path_buf(),
-            builtin: builtin_en.to_path_buf(),
             packs: Vec::new(),
             cfg: SourceCfg::default(),
             cache: RefCell::new(VecDeque::new()),
@@ -335,34 +334,6 @@ impl Engine {
     fn load(&mut self) {
         self.packs.clear();
 
-        if let Ok(conn) = pack::open_read(&self.builtin) {
-            match schema::check(&conn) {
-                Ok(info) => {
-                    let bytes = file_bytes(&self.builtin);
-                    log::info!(
-                        "dict: bundled {} ({}) {} entries",
-                        info.name,
-                        info.lang,
-                        info.entries
-                    );
-                    self.packs.push(Pack {
-                        id: info.lang.clone(),
-                        info,
-                        path: self.builtin.clone(),
-                        bytes,
-                        conn,
-                    });
-                }
-                Err(e) => log::warn!("dict: bundled English pack refused: {e}"),
-            }
-        } else {
-            log::warn!(
-                "dict: bundled English pack not readable at {}",
-                self.builtin.display()
-            );
-        }
-
-        let builtin_key = std::fs::canonicalize(&self.builtin).ok();
         let mut files: Vec<PathBuf> = match std::fs::read_dir(&self.root) {
             Ok(dir) => dir
                 .filter_map(Result::ok)
@@ -378,9 +349,6 @@ impl Engine {
         files.sort();
 
         for path in files {
-            if std::fs::canonicalize(&path).ok() == builtin_key {
-                continue;
-            }
             let conn = match pack::open_read(&path) {
                 Ok(c) => c,
                 Err(e) => {
@@ -396,7 +364,7 @@ impl Engine {
                 }
             };
             // A built or downloaded pack answers under its language; an imported dictionary
-            // answers under its file name, so it can sit beside the built English core.
+            // answers under its file name, so it can sit beside the English core pack.
             let id = if info.kind == crate::stardict::IMPORT_KIND {
                 path.file_stem()
                     .map(|s| s.to_string_lossy().into_owned())

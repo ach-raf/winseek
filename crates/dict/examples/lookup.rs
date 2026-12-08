@@ -21,7 +21,7 @@ fn main() {
         std::process::exit(2);
     }
     let root = db.parent().map(PathBuf::from).unwrap_or_default();
-    let engine = Engine::open(&root, &db);
+    let engine = Engine::open(&root);
 
     for word in words {
         let result = engine.lookup(&word);

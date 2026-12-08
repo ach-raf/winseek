@@ -48,7 +48,6 @@
       "../../target/release/searchd.exe": "searchd.exe",
       "../../target/release/winseek-mcp.exe": "winseek-mcp.exe",
       "../../target/release/winseek-cli.exe": "winseek-cli.exe",
-      "resources/dict-en.db": "dict-en.db",
       "resources/dict-NOTICE.txt": "dict-NOTICE.txt"
     },
     "windows": {

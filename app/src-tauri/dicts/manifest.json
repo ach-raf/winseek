@@ -3,6 +3,7 @@
   "packs": [
     {"lang":"ar","name":"Arabic","kind":"language","schema":"3","file":"dict-ar.db","bytes":146350080,"sha256":"e3bec969f74166847d3664dc114df98d50ac0dd8593c38b73ae8e64066c4a458","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
     {"lang":"de","name":"German","kind":"language","schema":"3","file":"dict-de.db","bytes":1123844096,"sha256":"9590c9f3161bde0285ae72ed5d9cdc63eb2914424c307f225d435a424fd380bb","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"en","name":"English","kind":"builtin","schema":"3","file":"dict-en.db","bytes":53305344,"sha256":"663d5e8d1a472f8b4b0597021262191a8e44a41257e1a272dae7b28e42f8d540","license":"Princeton WordNet License","source":"Princeton WordNet 3.0","native":false},
     {"lang":"es","name":"Spanish","kind":"language","schema":"3","file":"dict-es.db","bytes":514031616,"sha256":"591928d1d533bdf789b017dcf8ee227b1edb2a2c1f9049579cc1f89480134b8a","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
     {"lang":"fr","name":"French","kind":"language","schema":"3","file":"dict-fr.db","bytes":1255792640,"sha256":"12fbba68e4271b13fb2966102d46272bf63ee8271c504977e4450262e4c1d9ec","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
     {"lang":"it","name":"Italian","kind":"language","schema":"3","file":"dict-it.db","bytes":332562432,"sha256":"3b388d6271db0794f0bf9d5e151e76a9ad248d505234040903d62aff9f9714da","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},

@@ -199,7 +199,7 @@ fn main() {
         })
         .setup(move |app| {
             app.manage(tier1::init()); // also starts the battery / full-screen pause policy
-            app.manage(dict::DictState::load(app.handle()));
+            app.manage(dict::DictState::load());
             agent::server::spawn(app.handle().clone());
             hotkeys::init(app.handle()); // registers the (possibly rebound) global hotkeys
             let show = MenuItemBuilder::with_id("show", "Show winseek").build(app)?;

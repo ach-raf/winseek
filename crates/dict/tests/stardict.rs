@@ -84,11 +84,11 @@ fn stage(dir: &Path, dagz: bool) {
     std::fs::copy(src.join(dict), dir.join(dict)).expect("copy dict");
 }
 
-/// A built-in English pack next to the import, so the engine has its two-source case.
-fn builtin(dir: &Path) -> PathBuf {
+/// The English core pack next to the import, so the engine has its two-source case.
+fn builtin(dir: &Path) {
     PackSpec::new("en", "English", "builtin")
         .entry(EntrySpec::new("run", "v").sense("move fast"))
-        .write(dir)
+        .write(dir);
 }
 
 fn import_ok(dir: &Path, lang: &str) -> Report {
@@ -146,8 +146,8 @@ fn imports_a_plain_stardict_dictionary_and_it_answers_lookups() {
     assert_eq!(report.skipped, 0);
     assert!(report.bytes > 0);
 
-    let en = builtin(&dir.path);
-    let engine = Engine::open(&dir.path, &en);
+    builtin(&dir.path);
+    let engine = Engine::open(&dir.path);
     let catalog = engine.catalog();
     let imported = catalog
         .sources
@@ -231,8 +231,8 @@ fn merges_two_records_for_the_same_headword_into_one_entry() {
     let report = stardict::import(&dir.path.join("m.ifo"), "en", &dir.path).expect("import");
     assert_eq!(report.entries, 1);
     assert_eq!(report.senses, 2);
-    let en = builtin(&dir.path);
-    let engine = Engine::open(&dir.path, &en);
+    builtin(&dir.path);
+    let engine = Engine::open(&dir.path);
     let hit = engine.lookup("bank");
     assert_eq!(hit.sources.len(), 1);
     assert_eq!(hit.sources[0].entries.len(), 1);

@@ -12,7 +12,9 @@ Pronouncing Dictionary (BSD-style).
 Synset translations: Open Multilingual WordNet 1.4 (https://omwn.org/), per-wordnet
 licences; the full text travels in each pack's `meta.license_text`.
 
-Packs in this build: ar, de, es, fr, it, ja, ko, nl, pl, pt, ru, zh
+Packs offered for download: ar, de, en, es, fr, it, ja, ko, nl, pl, pt, ru, zh
+No dictionary data is part of the installer: a pack downloads on request and then
+answers offline.
 
 This data is not code: the packs keep the licences above while the winseek
 application itself remains MIT-licensed.

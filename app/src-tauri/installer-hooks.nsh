@@ -11,6 +11,12 @@
     nsExec::ExecToLog '"$INSTDIR\searchd.exe" --uninstall'
     Pop $0
   ${EndIf}
+  ; 0.3/0.4 shipped the English dictionary as a resource. Every pack is a download now, so an
+  ; upgrade drops the dead file instead of leaving ~53 MB in Program Files.
+  ${If} ${FileExists} "$INSTDIR\dict-en.db"
+    DetailPrint "Removing the old bundled English dictionary"
+    Delete "$INSTDIR\dict-en.db"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

@@ -37,9 +37,7 @@ fn main() {
         report.bytes
     );
 
-    let builtin =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app/src-tauri/resources/dict-en.db");
-    let engine = Engine::open(root, &builtin);
+    let engine = Engine::open(root);
     println!("sources:");
     for row in engine.catalog().sources {
         println!(

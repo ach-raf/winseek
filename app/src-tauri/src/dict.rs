@@ -1,10 +1,13 @@
 //! Offline dictionary: a thin Tauri layer over `winseek-dict`.
 //!
 //! The engine (`crates/dict`) owns the pack format, lookup, suggestions and the user's source
-//! order. This module only knows what Tauri knows: where the bundled English pack lives, where
-//! downloaded packs go, and which packs this build offers. There is exactly one lookup path
+//! order. This module only knows what Tauri knows: where packs are installed, where downloads
+//! go, and which packs this build offers. There is exactly one lookup path
 //! (`Engine::lookup`) and one config writer (`Engine::set_sources`) — the old v2 reader and its
 //! reverse-lookup pass are gone.
+//!
+//! Every pack is user-installed, English included: the installer ships no dictionary data. A
+//! build that wants a pack offers it in `dicts/manifest.json` and the user downloads it once.
 //!
 //! `%LOCALAPPDATA%\winseek\dicts` holds `dict-<lang>.db` packs, imported
 //! `dict-imp-<slug>.db` packs and `dicts.json` (order + enabled). A pack built before schema 3
@@ -137,7 +140,6 @@ struct Progress {
 #[derive(Clone)]
 pub struct Layer {
     root: PathBuf,
-    builtin: PathBuf,
 }
 
 /// The engine plus its paths, in Tauri state. `Engine` is `Send` but not `Sync` (its LRU is a
@@ -148,8 +150,8 @@ pub struct DictState {
 }
 
 impl DictState {
-    pub fn load(app: &tauri::AppHandle) -> Self {
-        let layer = match layer(app) {
+    pub fn load() -> Self {
+        let layer = match layer() {
             Ok(layer) => layer,
             Err(e) => {
                 eprintln!("winseek: dictionary is off: {e}");
@@ -159,7 +161,7 @@ impl DictState {
                 };
             }
         };
-        let engine = Engine::open(&layer.root, &layer.builtin);
+        let engine = Engine::open(&layer.root);
         let catalog = engine.catalog();
         eprintln!(
             "winseek: dictionary engine: {} source(s), {} enabled, packs in {}",
@@ -187,33 +189,11 @@ impl DictState {
     }
 }
 
-fn layer(app: &tauri::AppHandle) -> Result<Layer, String> {
+fn layer() -> Result<Layer, String> {
     let root = crate::tier1::data_root()
         .ok_or("LOCALAPPDATA is not set")?
         .join("dicts");
-    let builtin = en_path(app).ok_or_else(|| {
-        format!(
-            "the bundled English pack is missing ({}resources\\dict-en.db)",
-            env!("CARGO_MANIFEST_DIR")
-        )
-    })?;
-    Ok(Layer { root, builtin })
-}
-
-/// The bundled English core: release resources first, the source tree in dev.
-fn en_path(app: &tauri::AppHandle) -> Option<PathBuf> {
-    if let Ok(p) = app
-        .path()
-        .resolve("dict-en.db", tauri::path::BaseDirectory::Resource)
-    {
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join("dict-en.db");
-    dev.exists().then_some(dev)
+    Ok(Layer { root })
 }
 
 fn pack_base() -> String {
@@ -288,11 +268,7 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
     let mut seen: HashSet<String> = HashSet::new();
 
     for r in &cat.sources {
-        let path = if r.kind == "builtin" {
-            layer.builtin.clone()
-        } else {
-            layer.root.join(&r.file)
-        };
+        let path = layer.root.join(&r.file);
         let meta = read_meta(&path);
         let asset = assets.iter().find(|a| a.lang == r.lang);
         eprintln!(
@@ -382,7 +358,6 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
 
     // Files the engine refused that no manifest row names: a v2 pack from an older build, or a
     // hand-copied file. Showing them as `update` is what tells the user why it does nothing.
-    let builtin_key = std::fs::canonicalize(&layer.builtin).ok();
     let mut files: Vec<PathBuf> = match std::fs::read_dir(&layer.root) {
         Ok(dir) => dir
             .filter_map(Result::ok)
@@ -400,9 +375,6 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
     };
     files.sort();
     for path in files {
-        if std::fs::canonicalize(&path).ok() == builtin_key {
-            continue;
-        }
         let meta = read_meta(&path).unwrap_or_default();
         let file = path
             .file_name()
@@ -610,19 +582,9 @@ pub async fn dict_install(app: tauri::AppHandle, lang: String) -> Result<Catalog
 #[tauri::command]
 pub fn dict_remove(app: tauri::AppHandle, id: String) -> Result<CatalogView, String> {
     let (layer, engine) = app.state::<DictState>().parts()?;
-    if id == "en" {
-        return Err(
-            "the built-in English dictionary is part of the app and cannot be removed".to_string(),
-        );
-    }
     let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
     let catalog = engine.catalog();
     let row = catalog.sources.iter().find(|r| r.id == id);
-    if row.is_some_and(|r| r.kind == "builtin") {
-        return Err(
-            "the built-in English dictionary is part of the app and cannot be removed".to_string(),
-        );
-    }
     let file = row
         .map(|r| r.file.clone())
         .or_else(|| asset_by_lang(&id).map(|a| a.file.clone()))
@@ -911,9 +873,13 @@ mod tests {
     fn layer(dir: &tempfile::TempDir) -> Layer {
         let root = dir.path().join("dicts");
         std::fs::create_dir_all(&root).expect("dicts dir");
-        let builtin = dir.path().join("dict-en.db");
-        write_v3_pack(&builtin, "en", "English", &[("bank", "n"), ("bank", "v")]);
-        Layer { root, builtin }
+        write_v3_pack(
+            &root.join("dict-en.db"),
+            "en",
+            "English",
+            &[("bank", "n"), ("bank", "v")],
+        );
+        Layer { root }
     }
 
     fn row<'a>(cat: &'a CatalogView, lang: &str) -> &'a SourceRowView {
@@ -928,15 +894,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let layer = layer(&dir);
         write_v2_pack(&layer.root.join("dict-es.db"));
-        let engine = Engine::open(&layer.root, &layer.builtin);
+        let engine = Engine::open(&layer.root);
         let assets = vec![asset("es", "Spanish", "dict-es.db", 4_399_104)];
         let cat = catalog_of(&layer, &engine, &assets);
 
         let en = row(&cat, "en");
         assert_eq!(en.state, "installed");
         assert_eq!(en.kind, "builtin");
-        assert!(en.enabled, "the bundled pack answers by default");
-        assert!(en.download_bytes == 0, "the bundled pack is not a download");
+        assert!(en.enabled, "the installed English pack answers by default");
+        assert!(
+            en.download_bytes == 0,
+            "this fixture's manifest does not offer English"
+        );
 
         let es = row(&cat, "es");
         assert_eq!(es.state, "update", "v2 file sits where the v3 pack goes");
@@ -954,7 +923,7 @@ mod tests {
     fn a_manifest_row_without_a_file_is_a_download() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layer = layer(&dir);
-        let engine = Engine::open(&layer.root, &layer.builtin);
+        let engine = Engine::open(&layer.root);
         let assets = vec![asset("fr", "French", "dict-fr.db", 7_356_416)];
         let cat = catalog_of(&layer, &engine, &assets);
         let fr = row(&cat, "fr");
@@ -963,6 +932,29 @@ mod tests {
         assert!(!fr.installed);
         assert_eq!(fr.download_bytes, 7_356_416);
         assert_eq!(fr.schema, "3", "the manifest says what a download will be");
+    }
+
+    #[test]
+    fn english_with_no_file_is_a_download_like_any_other_pack() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("dicts");
+        std::fs::create_dir_all(&root).expect("dicts dir");
+        let layer = Layer { root };
+        let engine = Engine::open(&layer.root);
+        let mut en_asset = asset("en", "English", "dict-en.db", 53_305_344);
+        en_asset.kind = "builtin".to_string();
+        let cat = catalog_of(&layer, &engine, &[en_asset]);
+
+        let en = row(&cat, "en");
+        assert_eq!(en.state, "download", "the installer ships no dictionary");
+        assert_eq!(en.kind, "builtin", "the download is still the English core");
+        assert_eq!(en.download_bytes, 53_305_344);
+        assert!(!en.installed);
+        assert!(
+            engine.lookup("bank").sources.is_empty(),
+            "no pack, no answer"
+        );
+        assert!(engine.word_of_day("2026-12-08").is_none());
     }
 
     #[test]
@@ -975,7 +967,7 @@ mod tests {
             "French",
             &[("livre", "n")],
         );
-        let engine = Engine::open(&layer.root, &layer.builtin);
+        let engine = Engine::open(&layer.root);
         let cat = catalog_of(&layer, &engine, &[]);
 
         let fr = row(&cat, "fr");
@@ -993,7 +985,7 @@ mod tests {
     fn a_foreign_word_typed_into_the_english_pack_still_misses() {
         let dir = tempfile::tempdir().expect("tempdir");
         let layer = layer(&dir);
-        let engine = Engine::open(&layer.root, &layer.builtin);
+        let engine = Engine::open(&layer.root);
         let miss = engine.lookup("zzzznotaword");
         assert!(miss.sources.is_empty());
         assert!(
