@@ -37,7 +37,7 @@ test("overview: a dictionary miss still gets its card; a hit never takes the top
   assert.equal(r.sections[1]?.id, "definition", "the miss card sits under it, not in its place");
   assert.equal(r.sections[1]?.items[0]?.def?.sources.length, 0);
 
-  const hitDef = { word: "bank", norm: "bank", sources: [{ lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "test", via_form: null, entries: [] }], suggestions: [] };
+  const hitDef = { word: "bank", norm: "bank", sources: [{ id: "en", lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "test", via_form: null, entries: [] }], suggestions: [] };
   const h = buildOverview({ names: [], nameTotal: 0, sem: [], text: "bank", expand: null, isImage, def: hitDef });
   assert.equal(h.sections[0]?.id, "definition", "with no file match the card is the first section");
   assert.equal(h.sections.find((x) => x.id === "definition")?.items[0]?.def?.sources[0]?.name, "English");

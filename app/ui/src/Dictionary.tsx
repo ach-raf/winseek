@@ -99,7 +99,7 @@ export default function Dictionary({ backend, active = true, ask, chrome, vocab,
   }, [backend, onError]);
 
   const sources = res?.sources ?? [];
-  const shown = useMemo(() => sources.filter((s) => only === null || s.lang === only), [sources, only]);
+  const shown = useMemo(() => sources.filter((s) => only === null || s.id === only), [sources, only]);
   const canBack = nav.at > 0;
   const canForward = nav.at >= 0 && nav.at < nav.words.length - 1;
 
@@ -197,15 +197,15 @@ export default function Dictionary({ backend, active = true, ask, chrome, vocab,
                 <button role="tab" aria-selected={only === null} className={only === null ? "on" : ""}
                         onClick={() => setOnly(null)}>All<i>{sources.length}</i></button>
                 {sources.map((s) => (
-                  <button key={s.lang} role="tab" aria-selected={only === s.lang} className={only === s.lang ? "on" : ""}
-                          onClick={() => setOnly(only === s.lang ? null : s.lang)}>{sourceChip(s)}</button>
+                  <button key={s.id} role="tab" aria-selected={only === s.id} className={only === s.id ? "on" : ""}
+                          onClick={() => setOnly(only === s.id ? null : s.id)}>{sourceChip(s)}</button>
                 ))}
               </div>
             )}
             {shown.map((s) => {
               const head = s.entries[0]?.headword ?? res?.word ?? word;
               return (
-                <article className="defn dictpane" key={s.lang}>
+                <article className="defn dictpane" key={s.id}>
                   <div className="dpanetop">{s.name} · {s.lang.toUpperCase()} · {s.kind}</div>
                   <SourcePane hit={s} word={res?.word ?? word} open onWord={go} hint={false}
                               star={{ on: vocab.some((v) => v.toLowerCase() === head.toLowerCase()), toggle: () => onStar(head) }} />

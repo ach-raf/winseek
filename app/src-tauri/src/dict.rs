@@ -6,9 +6,12 @@
 //! (`Engine::lookup`) and one config writer (`Engine::set_sources`) — the old v2 reader and its
 //! reverse-lookup pass are gone.
 //!
-//! `%LOCALAPPDATA%\winseek\dicts` holds `dict-<lang>.db` packs and `dicts.json` (order +
-//! enabled). A pack built before schema 3 is never opened: the catalog reports it as `Update`
-//! and a download replaces it.
+//! `%LOCALAPPDATA%\winseek\dicts` holds `dict-<lang>.db` packs, imported
+//! `dict-imp-<slug>.db` packs and `dicts.json` (order + enabled). A pack built before schema 3
+//! is never opened: the catalog reports it as `Update` and a download replaces it.
+//!
+//! Sources are identified by id, not by language: a language for a built or downloaded pack,
+//! the file stem for a StarDict import, so two English dictionaries are two sources.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -91,6 +94,9 @@ fn asset_by_lang(lang: &str) -> Option<&'static PackAsset> {
 /// answering a lookup with half the data.
 #[derive(Serialize, Clone, Debug)]
 pub struct SourceRowView {
+    /// The config key and the row's identity: the language for a built or downloaded pack, the
+    /// file stem for an imported dictionary (so two English dictionaries are two rows).
+    pub id: String,
     pub lang: String,
     pub name: String,
     pub kind: String,
@@ -297,6 +303,7 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
             r.bytes
         );
         rows.push(SourceRowView {
+            id: r.id.clone(),
             lang: r.lang.clone(),
             name: r.name.clone(),
             kind: r.kind.clone(),
@@ -312,7 +319,11 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
             enabled: r.enabled,
             native: asset.map(|a| a.native).unwrap_or(false),
         });
-        seen.insert(r.lang.clone());
+        // Only a row that *is* the language can stand in for the downloadable pack of that
+        // language; an imported dictionary named after the same language must not hide it.
+        if r.id == r.lang {
+            seen.insert(r.lang.clone());
+        }
     }
 
     for a in assets {
@@ -350,6 +361,7 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
             None => ("download", a.schema.clone()),
         };
         rows.push(SourceRowView {
+            id: a.lang.clone(),
             lang: a.lang.clone(),
             name: a.name.clone(),
             kind: a.kind.clone(),
@@ -413,6 +425,10 @@ fn catalog_of(layer: &Layer, engine: &Engine, assets: &[PackAsset]) -> CatalogVi
             meta.schema
         );
         rows.push(SourceRowView {
+            id: path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| lang.clone()),
             lang: lang.clone(),
             name: if meta.name.is_empty() {
                 lang.to_uppercase()
@@ -592,43 +608,100 @@ pub async fn dict_install(app: tauri::AppHandle, lang: String) -> Result<Catalog
 }
 
 #[tauri::command]
-pub fn dict_remove(app: tauri::AppHandle, lang: String) -> Result<CatalogView, String> {
+pub fn dict_remove(app: tauri::AppHandle, id: String) -> Result<CatalogView, String> {
     let (layer, engine) = app.state::<DictState>().parts()?;
-    if lang == "en" {
+    if id == "en" {
         return Err(
             "the built-in English dictionary is part of the app and cannot be removed".to_string(),
         );
     }
     let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
     let catalog = engine.catalog();
-    let file = catalog
-        .sources
-        .iter()
-        .find(|r| r.lang == lang)
+    let row = catalog.sources.iter().find(|r| r.id == id);
+    if row.is_some_and(|r| r.kind == "builtin") {
+        return Err(
+            "the built-in English dictionary is part of the app and cannot be removed".to_string(),
+        );
+    }
+    let file = row
         .map(|r| r.file.clone())
-        .or_else(|| asset_by_lang(&lang).map(|a| a.file.clone()))
-        .unwrap_or_else(|| guessed_file(&lang));
+        .or_else(|| asset_by_lang(&id).map(|a| a.file.clone()))
+        .unwrap_or_else(|| guessed_file(&id));
+    if file.contains('\\') || file.contains('/') || file.contains("..") {
+        return Err(format!("{id} does not name a dictionary file"));
+    }
     let path = layer.root.join(&file);
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| format!("remove {}: {e}", path.display()))?;
         eprintln!(
-            "winseek: removed dictionary pack {} ({})",
-            lang,
+            "winseek: removed dictionary source {id} ({})",
             path.display()
         );
     } else {
         eprintln!(
-            "winseek: dictionary pack {} had no file at {}",
-            lang,
+            "winseek: dictionary source {id} had no file at {}",
             path.display()
         );
     }
     engine.reload();
-    // Persist the removal: the reload only sanitises in memory, and a stale language in
+    // Persist the removal: the reload only sanitises in memory, and a stale source in
     // dicts.json would come back the next time a file with that name appeared.
     let cfg = engine.catalog().cfg;
     engine.set_sources(cfg);
     Ok(catalog_of(&layer, &engine, manifest()))
+}
+
+/// Import a user's StarDict dictionary (`.ifo` + `.idx` + `.dict` or `.dict.dz`) into the
+/// dictionary folder. The importer runs off the async runtime (a 100 MB dictzip is seconds of
+/// decompression); the new source is appended to the order and enabled like a download.
+#[tauri::command]
+pub async fn dict_import_stardict(
+    app: tauri::AppHandle,
+    path: String,
+    lang: String,
+) -> Result<CatalogView, String> {
+    let (layer, engine) = app.state::<DictState>().parts()?;
+    let source = PathBuf::from(path.trim());
+    crate::commands::blocking(move || -> Result<(), String> {
+        std::fs::create_dir_all(&layer.root)
+            .map_err(|e| format!("create {}: {e}", layer.root.display()))?;
+        let report = winseek_dict::stardict::import(&source, &lang, &layer.root)?;
+        eprintln!(
+            "winseek: imported “{}” ({}) as {}: {} entries, {} senses, {} skipped, {} bytes",
+            report.name,
+            report.lang,
+            report.file,
+            report.entries,
+            report.senses,
+            report.skipped,
+            report.bytes
+        );
+        let mut engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+        engine.reload();
+        let catalog = engine.catalog();
+        let id = catalog
+            .sources
+            .iter()
+            .find(|r| r.file == report.file)
+            .map(|r| r.id.clone())
+            .ok_or_else(|| {
+                format!(
+                    "{} was imported but the engine did not open it; nothing was added",
+                    report.file
+                )
+            })?;
+        let mut cfg = catalog.cfg;
+        if !cfg.order.iter().any(|o| o == &id) {
+            cfg.order.push(id.clone());
+        }
+        if !cfg.enabled.iter().any(|e| e == &id) {
+            cfg.enabled.push(id);
+        }
+        engine.set_sources(cfg);
+        Ok(())
+    })
+    .await??;
+    app.state::<DictState>().catalog()
 }
 
 /// A JSON word list on disk: `{"version":1,"words":[...]}`. Newest first, bounded, written

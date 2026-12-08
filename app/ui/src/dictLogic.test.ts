@@ -17,7 +17,7 @@ const entry = (headword: string, pos: string, over: Partial<DictEntry> = {}): Di
 });
 
 const hit = (over: Partial<SourceHit> = {}): SourceHit => ({
-  lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0",
+  id: "en", lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0",
   license: "WordNet 3.0 licence", via_form: null, entries: [], ...over,
 });
 

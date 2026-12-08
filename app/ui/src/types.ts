@@ -589,6 +589,8 @@ export interface DictEntry {
  *  ("chevaux" -> "cheval"). `linked` names the words of the glosses this pack itself can
  *  answer for: the card renders them as cross-reference links. */
 export interface SourceHit {
+  /** The config key of the pack that answered: a language, or an imported pack's file stem. */
+  id: string;
   lang: string;
   name: string;
   kind: string;
@@ -607,11 +609,15 @@ export interface DictResult {
   sources: SourceHit[];
   suggestions: DictSuggestion[];
 }
-/** `%LOCALAPPDATA%\winseek\dicts.json`: source order and which sources answer. */
+/** `%LOCALAPPDATA%\winseek\dicts.json`: source order and which sources answer. Keys are source
+ *  ids: the language for a built or downloaded pack, the file stem for an imported dictionary. */
 export interface SourceCfg { version: number; order: string[]; enabled: string[] }
 /** One row of the dictionary catalog (Settings › Dictionary). `state` is derived from the
  *  file itself: a pack from before schema 3 is `update`, never opened. */
 export interface SourceRow {
+  /** The config key: `en`, `fr`, … or an imported pack's file stem (two English
+   *  dictionaries are two rows). */
+  id: string;
   lang: string;
   name: string;
   kind: string;
@@ -776,7 +782,10 @@ export interface Backend {
   dictInstall(lang: string): Promise<Catalog>;
   /** Bytes arriving for the pack being installed (`dict-progress`). */
   onDictProgress(cb: (p: DictProgress) => void): Promise<() => void>;
-  dictRemove(lang: string): Promise<Catalog>;
+  /** Remove a source by id (the built-in English pack refuses). */
+  dictRemove(id: string): Promise<Catalog>;
+  /** Import a StarDict dictionary by its `.ifo` path; `lang` is the language it answers in. */
+  dictImportStardict(path: string, lang: string): Promise<Catalog>;
   /** Open the folder the packs live in (manual installs and removals). */
   dictOpenFolder(): Promise<void>;
   /** The starred words, newest first (bounded 500). */

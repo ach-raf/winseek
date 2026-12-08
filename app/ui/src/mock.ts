@@ -808,11 +808,12 @@ function animeMeaning(q: string): SemanticHit[] {
  *  language, and a pack from the previous schema so every Settings state (Installed /
  *  Download / Update) has a row. S4 styles them; S2 only needs them to exist. */
 const mockSources: SourceRow[] = [
-  { lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", license_text: "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved.", file: "dict-en.db", bytes: 53_305_344, download_bytes: 0, schema: "3", state: "installed", installed: true, enabled: true, native: false },
-  { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", license_text: null, file: "dict-fr.db", bytes: 0, download_bytes: 7_356_416, schema: "3", state: "download", installed: false, enabled: false, native: true },
-  { lang: "es", name: "Spanish", kind: "language", source: "WordNet + OMW", license: "Spanish (MCR) · CC BY 3.0", license_text: null, file: "dict-es.db", bytes: 4_399_104, download_bytes: 0, schema: "2", state: "update", installed: false, enabled: false, native: true },
+  { id: "en", lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", license_text: "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved.", file: "dict-en.db", bytes: 53_305_344, download_bytes: 0, schema: "3", state: "installed", installed: true, enabled: true, native: false },
+  { id: "dict-imp-websters-1913", lang: "en", name: "Webster's 1913", kind: "imported", source: "websters-1913.ifo", license: "user-supplied", license_text: "Public domain: Webster's Revised Unabridged Dictionary, 1913.", file: "dict-imp-websters-1913.db", bytes: 26_480_640, download_bytes: 0, schema: "3", state: "installed", installed: true, enabled: false, native: false },
+  { id: "fr", lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", license_text: null, file: "dict-fr.db", bytes: 0, download_bytes: 7_356_416, schema: "3", state: "download", installed: false, enabled: false, native: true },
+  { id: "es", lang: "es", name: "Spanish", kind: "language", source: "WordNet + OMW", license: "Spanish (MCR) · CC BY 3.0", license_text: null, file: "dict-es.db", bytes: 4_399_104, download_bytes: 0, schema: "2", state: "update", installed: false, enabled: false, native: true },
 ];
-const mockCfg: SourceCfg = { version: 1, order: ["en", "fr", "es"], enabled: ["en"] };
+const mockCfg: SourceCfg = { version: 1, order: ["en", "dict-imp-websters-1913", "fr", "es"], enabled: ["en"] };
 /** Browser preview of `dict-progress`: Settings sees a download move, not jump from idle to done. */
 const dictProgressCbs = new Set<(p: DictProgress) => void>();
 // Saved words / recent lookups / word of the day, in memory for the preview.
@@ -1422,7 +1423,7 @@ export const mockBackend: Backend = {
       return {
         word, norm: w, suggestions: [],
         sources: [
-          { lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, linked: ["financial", "institution", "money", "lending", "slope", "water", "pilot", "aircraft"], entries: [
+          { id: "en", lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, linked: ["financial", "institution", "money", "lending", "slope", "water", "pilot", "aircraft"], entries: [
             { headword: "bank", pos: "n", ipa: "bæŋk", related: [{ kind: "synonym", lemma: "depository financial institution" }, { kind: "synonym", lemma: "banking concern" }], translations: [{ target_lang: "es", lemma: "banco" }, { target_lang: "fr", lemma: "banque" }],
               senses: [
                 { ord: 0, gloss: "a financial institution that accepts deposits and channels the money into lending activities", gloss_lang: "en", tags: "", examples: ["he cashed a check at the bank"], synset: "08420278-n" },
@@ -1432,7 +1433,12 @@ export const mockBackend: Backend = {
               { ord: 0, gloss: "tip laterally", gloss_lang: "en", tags: "", examples: ["the pilot had to bank the aircraft"], synset: "02084432-v" },
             ] },
           ] },
-          { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: null, linked: ["établissement", "financier", "dépôts", "crédits"], entries: [
+          { id: "dict-imp-websters-1913", lang: "en", name: "Webster's 1913", kind: "imported", source: "websters-1913.ifo", license: "user-supplied", via_form: null, entries: [
+            { headword: "bank", pos: "n", ipa: null, related: [], translations: [], senses: [
+              { ord: 0, gloss: "A mound, pile, or ridge of earth, raised above the surrounding level.", gloss_lang: "en", tags: "", examples: [], synset: null },
+            ] },
+          ] },
+          { id: "fr", lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: null, linked: ["établissement", "financier", "dépôts", "crédits"], entries: [
             { headword: "banque", pos: "n", ipa: "bɑ̃k", related: [{ kind: "synonym", lemma: "établissement bancaire" }], translations: [{ target_lang: "en", lemma: "bank" }], senses: [
               { ord: 0, gloss: "établissement financier qui reçoit des dépôts et accorde des crédits", gloss_lang: "fr", tags: "", examples: [], synset: "08420278-n" },
             ] },
@@ -1445,7 +1451,7 @@ export const mockBackend: Backend = {
       return {
         word, norm: w, suggestions: [],
         sources: [
-          { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: "chevaux", entries: [
+          { id: "fr", lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: "chevaux", entries: [
             { headword: "cheval", pos: "n", ipa: "ʃəval", related: [{ kind: "synonym", lemma: "canasson" }], translations: [{ target_lang: "en", lemma: "horse" }], senses: [
               { ord: 0, gloss: "grand mammifère domestique utilisé comme monture", gloss_lang: "fr", tags: "", examples: [], synset: "02374451-n" },
             ] },
@@ -1457,7 +1463,7 @@ export const mockBackend: Backend = {
       return {
         word, norm: w, suggestions: [],
         sources: [
-          { lang: "ar", name: "Arabic", kind: "language", source: "WordNet + OMW", license: "Arabic WordNet · CC BY-SA 3.0", via_form: null, entries: [
+          { id: "ar", lang: "ar", name: "Arabic", kind: "language", source: "WordNet + OMW", license: "Arabic WordNet · CC BY-SA 3.0", via_form: null, entries: [
             { headword: "كتاب", pos: "n", ipa: null, related: [], translations: [{ target_lang: "en", lemma: "book" }], senses: [
               { ord: 0, gloss: "عمل مكتوب أو مؤلَّف تمّ نشره", gloss_lang: "ar", tags: "", examples: [], synset: "06410904-n" },
             ] },
@@ -1468,7 +1474,7 @@ export const mockBackend: Backend = {
     if (w === "serendipity") {
       return {
         word, norm: w, suggestions: [],
-        sources: [{ lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, entries: [
+        sources: [{ id: "en", lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, entries: [
           { headword: "serendipity", pos: "n", ipa: "ˌsɛɹənˈdɪpəti", related: [], translations: [], senses: [
             { ord: 0, gloss: "good luck in making unexpected and fortunate discoveries", gloss_lang: "en", tags: "", examples: [], synset: "07317621-n" },
           ] },
@@ -1494,11 +1500,11 @@ export const mockBackend: Backend = {
     mockCfg.version = cfg.version;
     mockCfg.order = [...cfg.order];
     mockCfg.enabled = [...cfg.enabled];
-    for (const s of mockSources) s.enabled = mockCfg.enabled.includes(s.lang);
+    for (const s of mockSources) s.enabled = mockCfg.enabled.includes(s.id);
     return this.dictCatalog();
   },
   async dictInstall(lang) {
-    const p = mockSources.find((x) => x.lang === lang);
+    const p = mockSources.find((x) => x.id === lang);
     const total = p?.download_bytes || 5_000_000;
     for (let step = 1; step <= 5; step++) {
       await sleep(100);
@@ -1516,15 +1522,34 @@ export const mockBackend: Backend = {
     return this.dictCatalog();
   },
   async onDictProgress(cb) { dictProgressCbs.add(cb); return () => { dictProgressCbs.delete(cb); }; },
-  async dictRemove(lang) {
-    const p = mockSources.find((x) => x.lang === lang);
-    if (p) {
+  /** A StarDict import as the preview: the file becomes a source row with its language. */
+  async dictImportStardict(path, lang) {
+    const base = (path.split(/[\\/]/).pop() ?? "dictionary").replace(/\.ifo$/i, "") || "dictionary";
+    const id = "dict-imp-" + (base.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "dictionary");
+    if (!mockSources.some((s) => s.id === id)) {
+      mockSources.push({
+        id, lang, name: base, kind: "imported", source: base + ".ifo", license: "user-supplied",
+        license_text: null, file: id + ".db", bytes: 2_400_000, download_bytes: 0, schema: "3",
+        state: "installed", installed: true, enabled: true, native: false,
+      });
+      mockCfg.order.push(id);
+      mockCfg.enabled.push(id);
+    }
+    return this.dictCatalog();
+  },
+  async dictRemove(id) {
+    const at = mockSources.findIndex((x) => x.id === id);
+    if (at >= 0 && mockSources[at]!.kind === "imported") {
+      mockSources.splice(at, 1);
+    } else if (at >= 0) {
+      const p = mockSources[at]!;
       p.state = p.download_bytes > 0 ? "download" : "update";
       p.installed = false;
       p.enabled = false;
       p.bytes = 0;
-      mockCfg.enabled = mockCfg.enabled.filter((l) => l !== lang);
     }
+    mockCfg.enabled = mockCfg.enabled.filter((l) => l !== id);
+    mockCfg.order = mockCfg.order.filter((l) => l !== id);
     return this.dictCatalog();
   },
   async dictOpenFolder() {},

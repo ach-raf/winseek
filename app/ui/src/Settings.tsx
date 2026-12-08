@@ -850,6 +850,8 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
   const [lic, setLic] = useState<string | null>(null);
   const [drag, setDrag] = useState<string | null>(null);
   const [saved, setSaved] = useState<number | null>(null);
+  const [importPath, setImportPath] = useState("");
+  const [importLang, setImportLang] = useState("");
   useEffect(() => { backend.dictCatalog().then(setCat).catch(onError); }, [backend, onError]);
   useEffect(() => { backend.dictVocabList().then((w) => setSaved(w.length)).catch(() => setSaved(0)); }, [backend]);
   useEffect(() => {
@@ -863,9 +865,17 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
     setProg(null);
     backend.dictInstall(lang).then(setCat).catch(onError).finally(() => { setBusy(null); setProg(null); });
   };
-  const remove = (lang: string) => {
-    setBusy(lang);
-    backend.dictRemove(lang).then(setCat).catch(onError).finally(() => setBusy(null));
+  const remove = (id: string) => {
+    setBusy(id);
+    backend.dictRemove(id).then(setCat).catch(onError).finally(() => setBusy(null));
+  };
+  /** A StarDict download the user already has: the .ifo, with its .idx and .dict beside it. */
+  const doImport = () => {
+    const path = importPath.trim();
+    const lang = importLang.trim();
+    if (!path || !lang) return;
+    setBusy("import");
+    backend.dictImportStardict(path, lang).then((c) => { setCat(c); setImportPath(""); }).catch(onError).finally(() => setBusy(null));
   };
   const cfg = cat?.cfg;
   /** One write path: the backend persists and answers with the catalog every row renders from. */
@@ -873,66 +883,68 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
     setBusy("cfg");
     backend.dictSetSources(next).then(setCat).catch(onError).finally(() => setBusy(null));
   };
-  const setEnabled = (lang: string, on: boolean) => {
+  const setEnabled = (id: string, on: boolean) => {
     if (!cfg) return;
     save({
       ...cfg,
-      enabled: on ? [...cfg.enabled.filter((l) => l !== lang), lang] : cfg.enabled.filter((l) => l !== lang),
+      enabled: on ? [...cfg.enabled.filter((x) => x !== id), id] : cfg.enabled.filter((x) => x !== id),
     });
   };
   const builtin = (cat?.sources ?? []).filter((s) => s.kind === "builtin");
   const languages = (cat?.sources ?? []).filter((s) => s.kind !== "builtin");
   const installed = (cat?.sources ?? []).filter((s) => s.state === "installed");
-  const firstEnabled = cfg?.order.find((l) => cfg.enabled.includes(l)) ?? null;
+  const firstEnabled = cfg?.order.find((id) => cfg.enabled.includes(id)) ?? null;
   const size = (p: SourceRow) => (p.bytes ? formatSize(p.bytes) : formatSize(p.download_bytes));
-  /** Drop the dragged pack in front of the row it landed on: `order` is the answer order, so
+  /** Drop the dragged source in front of the row it landed on: `order` is the answer order, so
    *  this is the only list that changes and the catalog answers with the result. */
   const reorder = (from: string, to: string) => {
     if (!cfg || from === to) return;
-    const order = installed.map((s) => s.lang).filter((l) => l !== from);
+    const order = installed.map((s) => s.id).filter((id) => id !== from);
     const at = order.indexOf(to);
     if (at < 0) return;
     order.splice(at, 0, from);
     save({ ...cfg, order });
   };
   const row = (p: SourceRow) => {
-    const isDefault = firstEnabled === p.lang;
+    const isDefault = firstEnabled === p.id;
     const downloading = busy === p.lang;
     const pct = downloading && prog && prog.lang === p.lang && prog.total > 0
       ? Math.min(100, Math.floor((prog.got / prog.total) * 100))
       : null;
     const onDisk = p.state === "installed";
+    const kindNote = p.kind === "imported" ? p.lang.toUpperCase() : p.kind;
     const desc = onDisk
-      ? `${size(p)} · ${p.license} · ${p.source || p.kind}`
+      ? `${size(p)} · ${p.license} · ${p.source || kindNote}`
       : p.state === "update"
         ? `Update needed: file is schema ${p.schema || "?"}, this build reads ${cat?.schema} · ${p.license}`
         : `${size(p)} download · ${p.license}`;
     return (
-      <div key={p.lang}>
-        <div className={"grow dictrow" + (drag === p.lang ? " dragging" : "")} data-lang={p.lang}
+      <div key={p.id}>
+        <div className={"grow dictrow" + (drag === p.id ? " dragging" : "")} data-id={p.id}
              draggable={onDisk && installed.length > 1}
-             onDragStart={(e) => { setDrag(p.lang); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.lang); }}
-             onDragOver={(e) => { if (drag && drag !== p.lang) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
-             onDrop={(e) => { e.preventDefault(); if (drag) reorder(drag, p.lang); setDrag(null); }}
+             onDragStart={(e) => { setDrag(p.id); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.id); }}
+             onDragOver={(e) => { if (drag && drag !== p.id) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
+             onDrop={(e) => { e.preventDefault(); if (drag) reorder(drag, p.id); setDrag(null); }}
              onDragEnd={() => setDrag(null)}>
           <span className={"dhandle" + (onDisk && installed.length > 1 ? "" : " off")} aria-hidden="true"
                 title={onDisk ? "Drag to change the answer order" : undefined}>⠿</span>
           <div className="gtxt">
-            <b>{p.name}{p.kind === "builtin" && <span className="dkind">Built in</span>}{isDefault && <span className="dbadge">Default</span>}</b>
+            <b>{p.name}{p.kind === "builtin" && <span className="dkind">Built in</span>}
+              {isDefault && <span className="dbadge">Default</span>}</b>
             <span>{desc}</span>
           </div>
           <div className="gctl">
             {onDisk && (
               <Switch checked={p.enabled} disabled={busy !== null}
-                      onChange={(on) => setEnabled(p.lang, on)} label={`Answer from ${p.name}`} />
+                      onChange={(on) => setEnabled(p.id, on)} label={`Answer from ${p.name}`} />
             )}
             {p.license_text && (
-              <button className="gbtn" onClick={() => setLic(lic === p.lang ? null : p.lang)}>
-                {lic === p.lang ? "Hide licence" : "Licence"}
+              <button className="gbtn" onClick={() => setLic(lic === p.id ? null : p.id)}>
+                {lic === p.id ? "Hide licence" : "Licence"}
               </button>
             )}
             {onDisk
-              ? (p.kind === "builtin" ? null : <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.lang)} disabled={busy !== null} />)
+              ? (p.kind === "builtin" ? null : <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.id)} disabled={busy !== null} />)
               : p.state === "update"
                 ? (p.download_bytes > 0
                     ? <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{pct !== null ? `Downloading… ${pct}%` : "Update"}</button>
@@ -940,7 +952,7 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
                 : <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{pct !== null ? `Downloading… ${pct}%` : "Download"}</button>}
           </div>
         </div>
-        {lic === p.lang && p.license_text && <p className="dlictext">{p.license_text}</p>}
+        {lic === p.id && p.license_text && <p className="dlictext">{p.license_text}</p>}
       </div>
     );
   };
@@ -951,8 +963,19 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
         {!cat && <Row title="English dictionary" desc="Reading installed dictionaries…"><span /></Row>}
         {cat && builtin.length === 0 && <Row title="English dictionary" desc="Not available in this install"><span className="nums">Missing</span></Row>}
       </Grp>
-      <Grp id="dict-packs" title="Other languages" note="Each language is one download, then works offline: definitions in that language, plus its words for every English sense. Drag a pack to change which dictionary answers first; a pack from an older build shows Update.">
+      <Grp id="dict-packs" title="Other languages" note="Each language is one download, then works offline: definitions in that language, plus its words for every English sense. Drag a pack to change which dictionary answers first; a pack from an older build shows Update. You can also add a StarDict dictionary you already have: point at its .ifo file (the .idx and .dict or .dict.dz must sit beside it) and name the language it answers in.">
         {languages.map(row)}
+        <div className="grow addrow">
+          <input className="gin code" value={importLang} spellCheck={false} aria-label="Language code for the dictionary"
+                 placeholder="fr" onChange={(e) => setImportLang(e.target.value)} />
+          <input className="gin" value={importPath} spellCheck={false} aria-label="StarDict .ifo file"
+                 placeholder={"C:" + String.fromCharCode(92) + "dicts" + String.fromCharCode(92) + "dictionary.ifo"}
+                 onChange={(e) => setImportPath(e.target.value)}
+                 onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); doImport(); } }} />
+          <button className="gbtn" onClick={doImport} disabled={busy !== null || !importPath.trim() || !importLang.trim()}>
+            {busy === "import" ? "Importing…" : "Add dictionary"}
+          </button>
+        </div>
         {!cat && <Row title="Language packs" desc="Reading installed dictionaries…"><span /></Row>}
         {cat && languages.length === 0 && <Row title="Language packs" desc="No language packs are installed or offered by this build."><span /></Row>}
       </Grp>

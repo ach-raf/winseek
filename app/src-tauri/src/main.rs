@@ -74,6 +74,7 @@ fn main() {
             dict::dict_set_sources,
             dict::dict_install,
             dict::dict_remove,
+            dict::dict_import_stardict,
             dict::dict_open_folder,
             dict::dict_vocab_list,
             dict::dict_vocab_toggle,

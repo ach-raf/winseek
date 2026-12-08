@@ -13,8 +13,10 @@ export function sourceName(hit: SourceHit): string {
   return first.replace(/\s*\(.*\)\s*$/, "") || hit.kind;
 }
 
-/** `English · WordNet 3.0`, the source chip both surfaces show. */
+/** `English · WordNet 3.0`, the source chip both surfaces show. An imported dictionary's name
+ *  is its provenance: the file on disk adds nothing a reader wants in a chip. */
 export function sourceChip(hit: SourceHit): string {
+  if (hit.kind === "imported") return hit.name;
   return `${hit.name} · ${sourceName(hit)}`;
 }
 
