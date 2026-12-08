@@ -1,5 +1,5 @@
 //! Rebindable global hotkeys (PRD RB4): `%LOCALAPPDATA%\winseek\hotkeys.json`
-//! `{ popup, library, clipboard }`, each a canonical combo string ("Ctrl+Alt+Space") or null.
+//! `{ popup, library, clipboard, lookup }`, each a canonical combo string ("Ctrl+Alt+Space") or null.
 //! The strings are the single source of truth; they are parsed to `Shortcut`s only to talk to
 //! `winhk` (RegisterHotKey), and the handler compares against the *current* bindings.
 
@@ -19,8 +19,12 @@ pub struct Bindings {
     pub library: Option<String>,
     /// Show winseek with the clipboard text as the query (optional, P1).
     pub clipboard: Option<String>,
-    /// Release the popup + clipboard hotkeys while a full-screen game / presentation runs, so the
-    /// game gets every key. Off by default; library hotkey is never paused.
+    /// System-wide Look Up: show winseek with the word selected in the foreground app, or the
+    /// clipboard text when nothing is selected (optional; S8).
+    #[serde(default)]
+    pub lookup: Option<String>,
+    /// Release the popup, clipboard and Look Up hotkeys while a full-screen game / presentation
+    /// runs, so the game gets every key. Off by default; library hotkey is never paused.
     #[serde(default)]
     pub pause_in_games: bool,
 }
@@ -31,6 +35,7 @@ impl Default for Bindings {
             popup: Some("Alt+Space".into()),
             library: None,
             clipboard: None,
+            lookup: None,
             pause_in_games: false,
         }
     }
@@ -71,7 +76,7 @@ pub fn sync(app: &AppHandle) {
     if want == RELEASED.load(Ordering::SeqCst) {
         return;
     }
-    for which in ["popup", "clipboard"] {
+    for which in ["popup", "clipboard", "lookup"] {
         let Some(sc) = field(&b, which).as_deref().and_then(parse) else {
             continue;
         };
@@ -293,10 +298,12 @@ pub fn dispatch(app: &AppHandle, sc: Shortcut) {
         }
     } else if is(&b.clipboard) {
         show_with_clipboard(app);
+    } else if is(&b.lookup) {
+        crate::lookup::show_with_lookup(app);
     }
 }
 
-const WHICH: [&str; 3] = ["popup", "library", "clipboard"];
+const WHICH: [&str; 4] = ["popup", "library", "clipboard", "lookup"];
 
 /// Load, manage and register. A saved combo that fails to register falls back to the default
 /// (logged): the popup hotkey is the only way in, it must keep working.
@@ -340,6 +347,7 @@ fn field<'a>(b: &'a Bindings, which: &str) -> &'a Option<String> {
     match which {
         "popup" => &b.popup,
         "library" => &b.library,
+        "lookup" => &b.lookup,
         _ => &b.clipboard,
     }
 }
@@ -348,6 +356,7 @@ fn set_field(b: &mut Bindings, which: &str, v: Option<String>) {
     match which {
         "popup" => b.popup = v,
         "library" => b.library = v,
+        "lookup" => b.lookup = v,
         _ => b.clipboard = v,
     }
 }
@@ -460,11 +469,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn old_hotkeys_json_without_pause_field_loads_with_it_off() {
+    fn old_hotkeys_json_without_new_fields_loads_with_them_off() {
         let b: Bindings =
             serde_json::from_str(r#"{"popup":"Alt+Space","library":null,"clipboard":null}"#)
                 .unwrap();
         assert!(!b.pause_in_games);
+        assert_eq!(b.lookup, None); // S8's action is unbound until the user picks a key
         assert_eq!(pause_label(true), "Resume popup hotkey");
         assert_eq!(pause_label(false), "Pause popup hotkey");
     }
@@ -476,10 +486,12 @@ mod tests {
         let b = load_from(tmp.path());
         assert_eq!(b.popup.as_deref(), Some("Alt+Space"));
         assert_eq!(b.library, None);
+        assert_eq!(b.lookup, None);
         let b = Bindings {
             popup: Some("Ctrl+Alt+Space".into()),
             library: Some("Ctrl+Shift+L".into()),
             clipboard: None,
+            lookup: Some("Ctrl+Alt+D".into()),
             pause_in_games: true,
         };
         save_to(tmp.path(), &b).unwrap();

@@ -336,6 +336,12 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
     clipboard::read_text(hwnd)
 }
 
+/// The clipboard text from any thread, with no owner window (reading never assigns ownership).
+/// Used by the Look Up probe, which runs before the popup exists.
+pub(crate) fn clipboard_text_any_thread() -> Option<String> {
+    clipboard::read_text(HWND::default())
+}
+
 #[tauri::command]
 pub async fn show_properties(
     app: AppHandle,

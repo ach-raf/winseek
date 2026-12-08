@@ -9,6 +9,7 @@ mod fsutil;
 mod hotkeys;
 mod launch;
 mod libwindow;
+mod lookup;
 mod models;
 mod pipe_source;
 mod popup;
