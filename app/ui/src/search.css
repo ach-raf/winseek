@@ -208,6 +208,12 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .dsense + .dsense { border-top: 1px solid var(--line); }
 .dpos { justify-self: start; padding-top: 2px; font-size: 0.6875rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--fg3); }
 .dgloss { margin: 0; font-size: 0.90625rem; line-height: 1.45; }
+/* A gloss word this pack can answer for: inert until pointed at, so a dense definition reads as
+   text rather than a wall of links (Dictionary.app's own restraint). */
+.dgloss .dlink { padding: 0; font: inherit; color: inherit; text-align: inherit; border-radius: 3px; }
+.dgloss .dlink:hover, .dgloss .dlink:focus-visible { color: var(--fg); background: var(--hover);
+  text-decoration: underline; text-decoration-color: color-mix(in oklab, var(--fg) 45%, transparent);
+  text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .dex { margin: 4px 0 0; font-size: 0.8125rem; font-style: italic; color: var(--fg2); }
 .dsyn { margin: 6px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 0.78125rem; color: var(--fg3); }
 .dsyn button { padding: 0; font: inherit; color: var(--fg2); border-bottom: 1px dotted var(--line); }
@@ -215,6 +221,17 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .dtr { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 0.78125rem; color: var(--fg2); }
 .dtr i { margin-right: 5px; font-style: normal; font-size: 0.6875rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--fg3); }
 .dmore { margin-top: 5px; font-size: 0.75rem; color: var(--fg3); }
+.dmore.dmoresrc { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); }
+.dmore button { padding: 0; font: inherit; color: var(--fg2); border-bottom: 1px dotted var(--line); }
+.dmore button:hover { color: var(--fg); border-bottom-color: var(--fg2); }
+/* A miss: the word, then the pack's suggestions as chips. Never a dead end, never an error. */
+.defn.miss .dgloss b { font-weight: 600; }
+.dsug { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.dsug button { padding: 3px 9px; font: inherit; font-size: 0.78125rem; color: var(--fg2);
+  background: var(--hover); border-radius: 999px; }
+.dsug button:hover { color: var(--fg); background: color-mix(in oklab, var(--fg) 12%, transparent); }
+/* The licence that travels with the source, at the end of the expanded card. */
+.dlic { margin: 8px 0 0; padding-top: 6px; border-top: 1px solid var(--line); font-size: 0.71875rem; color: var(--fg3); }
 .none { padding: 70px var(--sp-5); text-align: center; color: var(--fg3); }
 .none b { display: block; font-size: 1.0625rem; color: var(--fg); margin-bottom: 4px; }
 /* launcher selection: an app card — icon, title, source, full wrapped path, Enter hint */

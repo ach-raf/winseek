@@ -300,10 +300,11 @@ export function buildOverview(opts: {
     const resolved = top.launch ? launchPath(top.launch) : null;
     if (resolved) shownPaths.add(k(resolved)); // the same exe is not listed again under Files
   }
-  // Definition: a single word the dictionary knows gets its own card under the top result,
-  // like Spotlight's dictionary entry above matching documents. It never takes the top slot:
-  // a file or app with that name must still win.
-  if (!expand && opts.def && opts.def.sources.length > 0) {
+  // Definition: a single word is looked up and gets its own card under the top result, like
+  // Spotlight's dictionary entry above matching documents. A miss also gets a card (with the
+  // pack's suggestions) so a typo is not a dead end. It never takes the top slot: a file or app
+  // with that name must still win.
+  if (!expand && opts.def) {
     const d = opts.def;
     sections.push({
       id: "definition",

@@ -506,7 +506,7 @@ export default function App({ backend }: { backend: Backend }) {
     let dead = false;
     const t = window.setTimeout(() => {
       backend.dictLookup(dictQuery)
-        .then((d) => { if (!dead) { setDefn(dictHasHit(d) ? d : null); setDefOpen(false); } })
+        .then((d) => { if (!dead) { setDefn(d); setDefOpen(false); } })
         .catch((e: unknown) => { if (!dead) { setDefn(null); console.warn("winseek: dictionary lookup failed", e); } });
     }, 120);
     return () => { dead = true; window.clearTimeout(t); };
@@ -952,6 +952,12 @@ export default function App({ backend }: { backend: Backend }) {
 
   const refocus = useCallback(() => requestAnimationFrame(() => inputRef.current?.focus()), []);
   const openLibrary = useCallback(() => { backend.openLibrary().then(() => backend.hide()).catch(fail); }, [backend, fail]);
+  /** The card's "+N more sources": the full window has room for every matching source (S5 page,
+   *  the grown window until then), and the card expands its own senses. */
+  const openDictFull = useCallback(() => {
+    setDefOpen(true);
+    backend.viewSetCurrent("full").then(setViewMode).catch(fail);
+  }, [backend, fail]);
   /** Settings opened straight on the Status section (tray item, Ctrl+Shift+L). */
   const openStatus = useCallback(() => {
     setSetupOpen(false);
@@ -1102,6 +1108,7 @@ export default function App({ backend }: { backend: Backend }) {
       return;
     }
     if (ovItem?.def) { // definition: Enter copies the entry (word, IPA, senses, translations)
+      if (!dictHasHit(ovItem.def)) return; // a miss has nothing to copy
       void backend.copyTextHtml(definitionText(ovItem.def)).then(() => backend.hide()).catch(fail);
       return;
     }
@@ -1545,7 +1552,7 @@ export default function App({ backend }: { backend: Backend }) {
           // Space closes Quick Look; it opens it when it cannot be a typed space (empty box, after
           // arrowing, or after clicking a row). Launch rows have no preview: Space is a no-op there.
           // Closing hands the space back to the query, so composing "ab cd" right after works.
-          if (ovItem?.def && (navigated.current || query.trim() === "")) { e.preventDefault(); setDefOpen((v) => !v); break; }
+          if (ovItem?.def && dictHasHit(ovItem.def) && (navigated.current || query.trim() === "")) { e.preventDefault(); setDefOpen((v) => !v); break; }
           if (ovItem?.launch) break;
           if (pvOpen) { e.preventDefault(); setQuickLook(false); } // Space stays a Quick Look toggle until you type
           else if (current && !showPanelRef.current && !setupOpenRef.current && (e.ctrlKey || navigated.current || query.trim() === "")) {
@@ -2131,25 +2138,26 @@ export default function App({ backend }: { backend: Backend }) {
   const selItem = overview ? ovItem : undefined;
   const hasSel = overview ? !!ovItem : !!current;
   const isCalcSel = selItem?.calc !== undefined;
-  const isDefSel = selItem?.def !== undefined;
+  const isDefSel = selItem?.def !== undefined && dictHasHit(selItem.def);
+  const isDefMiss = selItem?.def !== undefined && !dictHasHit(selItem.def);
   const launchSelHit = selItem?.launch && !isCalcSel ? selItem.launch : undefined;
-  const primary = isCalcSel ? "Copy result" : isDefSel ? "Copy definition" : launchSelHit ? launchVerb(launchSelHit) : selItem?.section === "apps" ? "Launch" : "Open";
+  const primary = isCalcSel ? "Copy result" : isDefSel ? "Copy definition" : isDefMiss ? "No entry" : launchSelHit ? launchVerb(launchSelHit) : selItem?.section === "apps" ? "Launch" : "Open";
   const second: { label: string; keys: string[]; run: () => void } | null =
     launchSelHit ? (launchSelHit.item.kind === "app" && launchSelHit.item.admin_ok ? { label: "Run as admin", keys: ["Ctrl", "Shift", "↵"], run: () => enter(true, true) } : null)
     : isDefSel ? { label: defOpen ? "Collapse" : "More senses", keys: ["Space"], run: () => setDefOpen((v) => !v) }
-    : isCalcSel || !hasSel ? null
+    : isCalcSel || isDefMiss || !hasSel ? null
     : { label: "Show in folder", keys: ["Ctrl", "↵"], run: () => enter(true, false) };
   const keep = (e: React.MouseEvent) => e.preventDefault(); // buttons must not take the caret from the box
-  const canPreview = hasSel && !isCalcSel && !isDefSel && !launchSelHit && !!current;
+  const canPreview = hasSel && !isCalcSel && !selItem?.def && !launchSelHit && !!current;
   const actions = !showPanel && hasSel ? (
     <>
       {canPreview && <><button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => setQuickLook(!pvOpen)}>{pvOpen ? "Close preview" : "Preview"} <kbd>Space</kbd></button><span className="vr" /></>}
       <button className="act pri" tabIndex={-1} onMouseDown={keep} onClick={() => enter(false, false)}>{primary} <kbd>{"↵"}</kbd></button>
       {second && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep} onClick={second.run}>{second.label} {second.keys.map((k) => <kbd key={k}>{k}</kbd>)}</button></>}
-      {!isCalcSel && !isDefSel && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep}
+      {!isCalcSel && !selItem?.def && <><span className="vr" /><button className="act" tabIndex={-1} onMouseDown={keep}
           onClick={() => { if (launchSelHit) void launchAct(launchSelHit, "copy"); else void act("copy", current); }}
           title="Put the full path on the clipboard">Copy path <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>C</kbd></button></>}
-      {!isCalcSel && !isDefSel && <button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => menuAtRef.current()} title="Rename, Recycle, Copy path, Properties — every action with its shortcut">More <kbd>Ctrl</kbd><kbd>K</kbd></button>}
+      {!isCalcSel && !selItem?.def && <button className="act" tabIndex={-1} onMouseDown={keep} onClick={() => menuAtRef.current()} title="Rename, Recycle, Copy path, Properties — every action with its shortcut">More <kbd>Ctrl</kbd><kbd>K</kbd></button>}
     </>
   ) : null;
 
@@ -2278,7 +2286,8 @@ export default function App({ backend }: { backend: Backend }) {
               <Overview onMore={moreTail} onGridCols={setPicCols} sections={ov.sections} sel={osel} renaming={renaming} query={parsed.text} backend={backend} expanded={!!expand} loading={sem.loading || picsBusy}
                         handlers={ovHandlers} onExpand={(id) => { if (id !== "top") setExpand(id as Expand); refocus(); }} onBack={() => { setExpand(null); refocus(); }} onToggleWeak={() => { setWeakOpen((o) => !o); refocus(); }} onToggleFold={(id) => { toggleKindFold(id.slice(2)); refocus(); }} scrollRef={ovRef} armed={armed} lead={qsug}
                         defOpen={defOpen} onDefToggle={() => setDefOpen((v) => !v)}
-                        onDefWord={(w) => { histAt.current = -1; setQuery(/\s/.test(w) ? `define ${w}` : w); inputRef.current?.focus(); }} />
+                        onDefWord={(w) => { histAt.current = -1; setQuery(/\s/.test(w) ? `define ${w}` : w); inputRef.current?.focus(); }}
+                        onDefMore={openDictFull} />
             ) : loaded && !waitingSem ? (
               <div className="none">
                 {meaningScope && parsed.text.trim().length < 2

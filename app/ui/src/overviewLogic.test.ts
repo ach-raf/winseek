@@ -30,6 +30,19 @@ test("overview: top result, a few files, photo grid, related documents; a file i
   assert.equal(wide.sections.find((x) => x.id === "images")?.items.length, 10, "the full window shows two rows of five");
 });
 
+test("overview: a dictionary miss still gets its card; a hit never takes the top slot", () => {
+  const miss = { word: "zzz", norm: "zzz", sources: [], suggestions: [{ word: "zzz", norm: "zzz", lang: "en" }] };
+  const r = buildOverview({ names: [hit("zzz.txt")], nameTotal: 1, sem: [], text: "zzz", expand: null, isImage, def: miss });
+  assert.equal(r.sections[0]?.id, "top", "a file with that name is still the top result");
+  assert.equal(r.sections[1]?.id, "definition", "the miss card sits under it, not in its place");
+  assert.equal(r.sections[1]?.items[0]?.def?.sources.length, 0);
+
+  const hitDef = { word: "bank", norm: "bank", sources: [{ lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "test", via_form: null, entries: [] }], suggestions: [] };
+  const h = buildOverview({ names: [], nameTotal: 0, sem: [], text: "bank", expand: null, isImage, def: hitDef });
+  assert.equal(h.sections[0]?.id, "definition", "with no file match the card is the first section");
+  assert.equal(h.sections.find((x) => x.id === "definition")?.items[0]?.def?.sources[0]?.name, "English");
+});
+
 test("overview: no name match -> best meaning hit is the top result; weak names are not", () => {
   const r = buildOverview({ names: [], nameTotal: 0, sem: [sem("cat.jpg"), sem("cat2.jpg")], text: "cat", expand: null, isImage });
   assert.deepEqual(r.sections.map((x) => x.id), ["top", "images"]);
