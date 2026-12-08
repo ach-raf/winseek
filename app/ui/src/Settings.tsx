@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, DictProgress, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceCfg, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
 import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
 import { refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
@@ -841,46 +841,116 @@ export type { SettingsSection };
 /** Offline dictionary sources. English is part of the app (WordNet + CMUdict); every other
  *  language is one download, managed here the way Dictionary.app manages its sources. A pack
  *  from an older schema shows `Update`: it is never opened, so it cannot answer half-right.
- *  Enable toggles and drag-reorder arrive with the full card pass (S4). */
+ *  The first enabled source is the one the popup answers from; order and enablement are
+ *  persisted through `dict_set_sources`, and every row re-renders from its answer. */
 function DictionarySection({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
   const [cat, setCat] = useState<Catalog | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [prog, setProg] = useState<DictProgress | null>(null);
+  const [lic, setLic] = useState<string | null>(null);
+  const [drag, setDrag] = useState<string | null>(null);
   useEffect(() => { backend.dictCatalog().then(setCat).catch(onError); }, [backend, onError]);
+  useEffect(() => {
+    let off = () => {};
+    let dead = false;
+    backend.onDictProgress((p) => setProg(p)).then((u) => (dead ? u() : (off = u))).catch(onError);
+    return () => { dead = true; off(); };
+  }, [backend, onError]);
   const install = (lang: string) => {
     setBusy(lang);
-    backend.dictInstall(lang).then(setCat).catch(onError).finally(() => setBusy(null));
+    setProg(null);
+    backend.dictInstall(lang).then(setCat).catch(onError).finally(() => { setBusy(null); setProg(null); });
   };
   const remove = (lang: string) => {
     setBusy(lang);
     backend.dictRemove(lang).then(setCat).catch(onError).finally(() => setBusy(null));
   };
+  const cfg = cat?.cfg;
+  /** One write path: the backend persists and answers with the catalog every row renders from. */
+  const save = (next: SourceCfg) => {
+    setBusy("cfg");
+    backend.dictSetSources(next).then(setCat).catch(onError).finally(() => setBusy(null));
+  };
+  const setEnabled = (lang: string, on: boolean) => {
+    if (!cfg) return;
+    save({
+      ...cfg,
+      enabled: on ? [...cfg.enabled.filter((l) => l !== lang), lang] : cfg.enabled.filter((l) => l !== lang),
+    });
+  };
   const builtin = (cat?.sources ?? []).filter((s) => s.kind === "builtin");
   const languages = (cat?.sources ?? []).filter((s) => s.kind !== "builtin");
+  const installed = (cat?.sources ?? []).filter((s) => s.state === "installed");
+  const firstEnabled = cfg?.order.find((l) => cfg.enabled.includes(l)) ?? null;
   const size = (p: SourceRow) => (p.bytes ? formatSize(p.bytes) : formatSize(p.download_bytes));
+  /** Drop the dragged pack in front of the row it landed on: `order` is the answer order, so
+   *  this is the only list that changes and the catalog answers with the result. */
+  const reorder = (from: string, to: string) => {
+    if (!cfg || from === to) return;
+    const order = installed.map((s) => s.lang).filter((l) => l !== from);
+    const at = order.indexOf(to);
+    if (at < 0) return;
+    order.splice(at, 0, from);
+    save({ ...cfg, order });
+  };
+  const row = (p: SourceRow) => {
+    const isDefault = firstEnabled === p.lang;
+    const downloading = busy === p.lang;
+    const pct = downloading && prog && prog.lang === p.lang && prog.total > 0
+      ? Math.min(100, Math.floor((prog.got / prog.total) * 100))
+      : null;
+    const onDisk = p.state === "installed";
+    const desc = onDisk
+      ? `${size(p)} · ${p.license} · ${p.source || p.kind}`
+      : p.state === "update"
+        ? `Update needed: file is schema ${p.schema || "?"}, this build reads ${cat?.schema} · ${p.license}`
+        : `${size(p)} download · ${p.license}`;
+    return (
+      <div key={p.lang}>
+        <div className={"grow dictrow" + (drag === p.lang ? " dragging" : "")} data-lang={p.lang}
+             draggable={onDisk && installed.length > 1}
+             onDragStart={(e) => { setDrag(p.lang); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", p.lang); }}
+             onDragOver={(e) => { if (drag && drag !== p.lang) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
+             onDrop={(e) => { e.preventDefault(); if (drag) reorder(drag, p.lang); setDrag(null); }}
+             onDragEnd={() => setDrag(null)}>
+          <span className={"dhandle" + (onDisk && installed.length > 1 ? "" : " off")} aria-hidden="true"
+                title={onDisk ? "Drag to change the answer order" : undefined}>⠿</span>
+          <div className="gtxt">
+            <b>{p.name}{p.kind === "builtin" && <span className="dkind">Built in</span>}{isDefault && <span className="dbadge">Default</span>}</b>
+            <span>{desc}</span>
+          </div>
+          <div className="gctl">
+            {onDisk && (
+              <Switch checked={p.enabled} disabled={busy !== null}
+                      onChange={(on) => setEnabled(p.lang, on)} label={`Answer from ${p.name}`} />
+            )}
+            {p.license_text && (
+              <button className="gbtn" onClick={() => setLic(lic === p.lang ? null : p.lang)}>
+                {lic === p.lang ? "Hide licence" : "Licence"}
+              </button>
+            )}
+            {onDisk
+              ? (p.kind === "builtin" ? null : <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.lang)} disabled={busy !== null} />)
+              : p.state === "update"
+                ? (p.download_bytes > 0
+                    ? <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{pct !== null ? `Downloading… ${pct}%` : "Update"}</button>
+                    : <span className="nums" title="No build of this pack is published for this version yet">Update</span>)
+                : <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{pct !== null ? `Downloading… ${pct}%` : "Download"}</button>}
+          </div>
+        </div>
+        {lic === p.lang && p.license_text && <p className="dlictext">{p.license_text}</p>}
+      </div>
+    );
+  };
   return (
     <>
       <Grp id="dict-en" title="English" note="Built in. Definitions, examples and pronunciation work with no connection.">
-        {builtin.map((p) => (
-          <Row key={p.lang} title={p.name} desc={`${size(p)} · ${p.license}`}>
-            <span className="nums">{p.state === "installed" ? "Installed" : "Update"}</span>
-          </Row>
-        ))}
+        {builtin.map(row)}
         {!cat && <Row title="English dictionary" desc="Reading installed dictionaries…"><span /></Row>}
         {cat && builtin.length === 0 && <Row title="English dictionary" desc="Not available in this install"><span className="nums">Missing</span></Row>}
       </Grp>
-      <Grp id="dict-packs" title="Other languages" note="Each language is one download, then works offline: definitions in that language, plus its words for every English sense. A pack from an older build shows Update.">
-        {languages.map((p) => (
-          <Row key={p.lang} title={p.name}
-               desc={p.state === "installed" ? `${size(p)} · ${p.license} · ${p.source}` : p.state === "update" ? `Update needed: file is schema ${p.schema || "?"}, this build reads ${cat?.schema} · ${p.license}` : `${size(p)} download · ${p.license}`}>
-            {p.state === "installed"
-              ? <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.lang)} disabled={busy !== null} />
-              : p.state === "update"
-                ? (p.download_bytes > 0
-                    ? <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{busy === p.lang ? "Downloading…" : "Update"}</button>
-                    : <span className="nums" title="No build of this pack is published for this version yet">Update</span>)
-                : <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{busy === p.lang ? "Downloading…" : "Download"}</button>}
-          </Row>
-        ))}
+      <Grp id="dict-packs" title="Other languages" note="Each language is one download, then works offline: definitions in that language, plus its words for every English sense. Drag a pack to change which dictionary answers first; a pack from an older build shows Update.">
+        {languages.map(row)}
         {!cat && <Row title="Language packs" desc="Reading installed dictionaries…"><span /></Row>}
         {cat && languages.length === 0 && <Row title="Language packs" desc="No language packs are installed or offered by this build."><span /></Row>}
       </Grp>

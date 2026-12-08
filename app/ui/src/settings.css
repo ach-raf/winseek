@@ -514,3 +514,16 @@ dialog.confirm::backdrop {
 .ct-paste:focus { outline: none; border-color: var(--acc); }
 .ct-foot { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .ct-err { color: var(--danger); font-size: 0.75rem; }
+
+/* ---- dictionary sources: drag order, default marker, licence fold ---- */
+.dictrow { gap: var(--sp-3); }
+.dictrow .dhandle { flex: none; width: 18px; text-align: center; font-size: 0.875rem; line-height: 1;
+  color: var(--fg3); cursor: grab; user-select: none; }
+.dictrow .dhandle.off { opacity: 0; cursor: default; }
+.dictrow.dragging { opacity: .55; }
+.dictrow[draggable="true"]:hover .dhandle { color: var(--fg2); }
+.dictrow .dkind, .dictrow .dbadge { margin-left: 7px; font-size: 0.6875rem; font-weight: 600; letter-spacing: .03em;
+  text-transform: uppercase; color: var(--fg3); }
+.dictrow .dbadge { padding: 1px 6px; border-radius: 999px; color: var(--acc-ink); background: var(--acc); }
+.dlictext { margin: 0 0 var(--sp-3) 30px; font-size: 0.75rem; line-height: 1.5; color: var(--fg3);
+  white-space: pre-wrap; }
