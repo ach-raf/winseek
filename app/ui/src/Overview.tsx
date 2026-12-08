@@ -4,7 +4,8 @@ import { PicTile, type PicTileEvents } from "./PicTile";
 import { gridMetrics, type GridMetrics } from "./gridLogic";
 import { compress } from "./sparseGrid";
 import { extOf } from "./previewLogic";
-import type { Backend, DictResult, Hit, LaunchHit, LaunchItem, SourceHit } from "./types";
+import type { Backend, DictResult, Hit, LaunchHit, LaunchItem } from "./types";
+import { DefinitionBody } from "./DictCard";
 import type { OvItem, OvSection, SectionId } from "./overviewLogic";
 import { Hint } from "./Hint";
 import { gridKey, matchPct, nicePath, reasonOf, secAt, secSize } from "./overviewLogic";
@@ -243,101 +244,24 @@ const WaitTile = memo(function WaitTile({ i, sel, g }: { i: number; sel: boolean
   return <div className={"pt" + (sel ? " sel" : "")} data-i={i} data-sel={sel ? "1" : undefined} aria-hidden="true" style={{ width: g.tileW, height: g.tileH }} />;
 });
 
-/** WordNet parts of speech as the labels a reader expects. */
-const POS_NAME: Record<string, string> = { n: "noun", v: "verb", a: "adjective", s: "adjective", r: "adverb" };
-
-/** The dictionary name a chip shows: the first source of a ` + `-joined provenance, without the
- *  build note ("Wiktionary (Wiktextract)" -> "Wiktionary", "WordNet 3.0 + CMUdict" -> "WordNet 3.0"). */
-function sourceName(hit: SourceHit): string {
-  const first = hit.source.split(" + ")[0]?.trim() ?? "";
-  return first.replace(/\s*\(.*\)\s*$/, "") || hit.kind;
-}
-
-/** A gloss with every word the pack itself can answer for rendered as a cross-reference.
- *  The backend returns the words verbatim; the split rule here is the same one (`[^\p{L}\p{M}\p{N}]`),
- *  so a token either matches or it does not — no normalisation in TypeScript. */
-function GlossLinks({ text, linked, onWord }: { text: string; linked: Set<string>; onWord?: (word: string) => void }) {
-  if (linked.size === 0) return <p className="dgloss">{text}</p>;
-  const parts = text.split(/([^\p{L}\p{M}\p{N}]+)/u);
-  return (
-    <p className="dgloss">
-      {parts.map((part, j) => (linked.has(part) ? (
-        <button key={j} type="button" className="dlink" tabIndex={-1} title={`Look up “${part}”`}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => { e.stopPropagation(); onWord?.(part); }}>{part}</button>
-      ) : part))}
-    </p>
-  );
-}
-
-/** The dictionary entry: the first source with a hit, as a compact two-sense card that expands
- *  (Space / click) to every sense, its examples, clickable cross-reference words, and the
- *  translations the other installed sources know. A miss says so and offers suggestions; the
- *  full-window All view is S5. */
+/** The dictionary card: the first source with a hit, or the miss card with its suggestions.
+ *  The markup is shared with the full window's Dictionary page (DictCard.tsx) - one definition
+ *  body, two surfaces. */
 function DefinitionCard({ i, sel, d, open, h, onToggle, onWord, onMore }: {
   i: number; sel: boolean; d: DictResult; open: boolean; h: ItemHandlers;
   onToggle?: () => void; onWord?: (word: string) => void; onMore?: () => void;
 }) {
   const hit = d.sources[0];
-  const chips = d.suggestions.slice(0, 8);
-  if (!hit) {
-    return (
-      <div className={"defn miss" + (sel ? " sel" : "")} role="option" aria-selected={sel} data-sel={sel ? "1" : undefined} data-i={i}
-           aria-label={`No entry for ${d.word}`} onClick={() => h.onSelect(i)} onContextMenu={(e) => e.preventDefault()}>
-        <div className="dhead">
-          <span className="dword">{d.word}</span>
-          <span className="dfrom">No entry</span>
-        </div>
-        <p className="dgloss">No entry for <b>{d.word}</b>{chips.length ? " — did you mean:" : "."}</p>
-        {chips.length > 0 && (
-          <p className="dsug">{chips.map((s) => (
-            <button key={s.lang + "\u0000" + s.word} type="button" tabIndex={-1} title={`Look up “${s.word}”`}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={(e) => { e.stopPropagation(); onWord?.(s.word); }}>{s.word}</button>
-          ))}</p>
-        )}
-      </div>
-    );
-  }
-  const entries = hit.entries;
-  const first = entries[0];
-  const all = entries.flatMap((e) => e.senses.map((s) => ({ pos: e.pos, gloss: s.gloss, examples: s.examples })));
-  const senses = open ? all : all.slice(0, 2);
-  const chip = `${hit.name} · ${sourceName(hit)}`;
-  const linked = new Set(hit.linked ?? []);
-  const related = [...new Set(entries.flatMap((e) => e.related.map((r) => r.lemma)))];
-  const translations = [...new Map(entries.flatMap((e) => e.translations).map((t) => [t.target_lang + "\u0000" + t.lemma, t])).values()];
   const others = d.sources.length - 1;
+  const all = hit ? hit.entries.reduce((n, e) => n + e.senses.length, 0) : 0;
+  const more = all - 2;
   return (
-    <div className={"defn" + (sel ? " sel" : "")} role="option" aria-selected={sel} aria-label={`Definition: ${d.word}`} data-sel={sel ? "1" : undefined} data-i={i}
+    <div className={"defn" + (hit ? "" : " miss") + (sel ? " sel" : "")} role="option" aria-selected={sel}
+         data-sel={sel ? "1" : undefined} data-i={i}
+         aria-label={hit ? `Definition: ${d.word}` : `No entry for ${d.word}`}
          onClick={() => { h.onSelect(i); onToggle?.(); }} onContextMenu={(e) => e.preventDefault()}>
-      <div className="dhead">
-        <span className="dword">{first?.headword ?? d.word}</span>
-        {first?.ipa && <span className="dipa">/{first.ipa}/</span>}
-        <span className="dfrom">{chip}</span>
-        {hit.via_form && <span className="dfrom">{hit.via_form} → <b>{first?.headword}</b></span>}
-        <span className="dhint">{open ? "Space collapses" : `${all.length} sense${all.length === 1 ? "" : "s"} · Space expands`}</span>
-      </div>
-      {senses.map((s, j) => (
-        <div className="dsense" key={j}>
-          <span className="dpos">{POS_NAME[s.pos] ?? s.pos}</span>
-          <div className="dmain">
-            <GlossLinks text={s.gloss} linked={linked} onWord={onWord} />
-            {open && s.examples.map((ex, k) => <p className="dex" key={k}>“{ex}”</p>)}
-          </div>
-        </div>
-      ))}
-      {open && related.length > 0 && (
-        <p className="dsyn">Also: {related.map((w) => (
-          <button key={w} tabIndex={-1} title={`Look up “${w}”`} onMouseDown={(e) => e.preventDefault()}
-                  onClick={(e) => { e.stopPropagation(); onWord?.(w); }}>{w}</button>
-        ))}</p>
-      )}
-      {open && translations.length > 0 && (
-        <p className="dtr">{translations.map((t) => <span key={t.target_lang + t.lemma}><i>{t.target_lang}</i>{t.lemma}</span>)}</p>
-      )}
-      {open && <p className="dlic">{hit.name} · {hit.license}</p>}
-      {!open && all.length > 2 && <div className="dmore">+{all.length - 2} more sense{all.length - 2 === 1 ? "" : "s"} · click or Space</div>}
+      <DefinitionBody result={d} open={open} onToggle={onToggle} onWord={onWord} />
+      {hit && !open && more > 0 && <div className="dmore">+{more} more sense{more === 1 ? "" : "s"} · click or Space</div>}
       {others > 0 && (
         <div className="dmore dmoresrc">
           <button type="button" tabIndex={-1} onMouseDown={(e) => e.preventDefault()}
