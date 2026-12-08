@@ -5,7 +5,7 @@ import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Collection, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateState } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
 const EXTS: [string, number][] = [["jpg",1],["png",1],["heic",1],["pdf",2],["docx",2],["xlsx",2],["txt",2],["md",2],["pptx",2],["mp4",3],["mkv",3],["mp3",4],["flac",4],["wav",4],["zip",0],["exe",0],["rs",0],["py",0],["json",0],["log",0]];
@@ -813,6 +813,8 @@ const mockSources: SourceRow[] = [
   { lang: "es", name: "Spanish", kind: "language", source: "WordNet + OMW", license: "Spanish (MCR) · CC BY 3.0", license_text: null, file: "dict-es.db", bytes: 4_399_104, download_bytes: 0, schema: "2", state: "update", installed: false, enabled: false, native: true },
 ];
 const mockCfg: SourceCfg = { version: 1, order: ["en", "fr", "es"], enabled: ["en"] };
+/** Browser preview of `dict-progress`: Settings sees a download move, not jump from idle to done. */
+const dictProgressCbs = new Set<(p: DictProgress) => void>();
 
 export const mockBackend: Backend = {
   async kindCounts(query, kinds) {
@@ -1416,7 +1418,7 @@ export const mockBackend: Backend = {
       return {
         word, norm: w, suggestions: [],
         sources: [
-          { lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, entries: [
+          { lang: "en", name: "English", kind: "builtin", source: "WordNet 3.0 + CMUdict", license: "WordNet 3.0 licence", via_form: null, linked: ["financial", "institution", "money", "lending", "slope", "water", "pilot", "aircraft"], entries: [
             { headword: "bank", pos: "n", ipa: "bæŋk", related: [{ kind: "synonym", lemma: "depository financial institution" }, { kind: "synonym", lemma: "banking concern" }], translations: [{ target_lang: "es", lemma: "banco" }, { target_lang: "fr", lemma: "banque" }],
               senses: [
                 { ord: 0, gloss: "a financial institution that accepts deposits and channels the money into lending activities", gloss_lang: "en", tags: "", examples: ["he cashed a check at the bank"], synset: "08420278-n" },
@@ -1426,7 +1428,7 @@ export const mockBackend: Backend = {
               { ord: 0, gloss: "tip laterally", gloss_lang: "en", tags: "", examples: ["the pilot had to bank the aircraft"], synset: "02084432-v" },
             ] },
           ] },
-          { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: null, entries: [
+          { lang: "fr", name: "French", kind: "language", source: "WordNet + OMW", license: "WOLF · CeCILL-C", via_form: null, linked: ["établissement", "financier", "dépôts", "crédits"], entries: [
             { headword: "banque", pos: "n", ipa: "bɑ̃k", related: [{ kind: "synonym", lemma: "établissement bancaire" }], translations: [{ target_lang: "en", lemma: "bank" }], senses: [
               { ord: 0, gloss: "établissement financier qui reçoit des dépôts et accorde des crédits", gloss_lang: "fr", tags: "", examples: [], synset: "08420278-n" },
             ] },
@@ -1492,8 +1494,12 @@ export const mockBackend: Backend = {
     return this.dictCatalog();
   },
   async dictInstall(lang) {
-    await sleep(500);
     const p = mockSources.find((x) => x.lang === lang);
+    const total = p?.download_bytes || 5_000_000;
+    for (let step = 1; step <= 5; step++) {
+      await sleep(100);
+      dictProgressCbs.forEach((f) => f({ lang, got: Math.round((total * step) / 5), total }));
+    }
     if (p) {
       p.state = "installed";
       p.installed = true;
@@ -1505,6 +1511,7 @@ export const mockBackend: Backend = {
     }
     return this.dictCatalog();
   },
+  async onDictProgress(cb) { dictProgressCbs.add(cb); return () => { dictProgressCbs.delete(cb); }; },
   async dictRemove(lang) {
     const p = mockSources.find((x) => x.lang === lang);
     if (p) {

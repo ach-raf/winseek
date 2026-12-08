@@ -14,6 +14,10 @@ function cleanParse(p: Pick<Parsed, "chips" | "kind" | "ext" | "date" | "size">)
   return p.chips.length === 0 && !p.kind && !p.ext && !p.date && !p.size;
 }
 
+/** Scripts that write a word in one or two characters: a single character is already worth a
+ *  lookup (Spotlight does the same for 東京). Latin/Cyrillic/Greek still need two letters. */
+const DENSE_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+
 export function dictPhrase(p: Parsed): string | null {
   if (!cleanParse(p)) return null;
   const text = p.text.trim();
@@ -23,14 +27,17 @@ export function dictPhrase(p: Parsed): string | null {
   if (explicit) {
     const phrase = (explicit[1] ?? "").trim();
     if (!phrase || phrase.length > 60) return null;
-    if (!/^[\p{L}\p{M}][\p{L}\p{M}'’\- ]*$/u.test(phrase)) return null;
+    if (!/^[\p{L}\p{M}][\p{L}\p{M}''\- ]*$/u.test(phrase)) return null;
     if (phrase.split(/\s+/).length > 4) return null;
     return phrase;
   }
 
-  // One word only: letters (any script), plus the apostrophes/hyphens dictionaries use.
-  if (/^[\p{L}\p{M}][\p{L}\p{M}'’-]*$/u.test(text) && text.replace(/[^\p{L}\p{M}]/gu, "").length >= 2) {
-    return text;
+  // One word only: letters (any script), plus the apostrophes/hyphens dictionaries use. A
+  // dense script needs one character; everything else needs two ("a" is a file-search letter).
+  if (/^[\p{L}\p{M}][\p{L}\p{M}''-]*$/u.test(text)) {
+    const letters = text.replace(/[^\p{L}\p{M}]/gu, "");
+    const min = DENSE_SCRIPT.test(letters) ? 1 : 2;
+    if (letters.length >= min) return text;
   }
   return null;
 }

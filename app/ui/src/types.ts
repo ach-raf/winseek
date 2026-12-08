@@ -586,7 +586,8 @@ export interface DictEntry {
   translations: DictTranslation[];
 }
 /** One dictionary source's answer. `via_form` is set when an inflected form matched
- *  ("chevaux" -> "cheval"). */
+ *  ("chevaux" -> "cheval"). `linked` names the words of the glosses this pack itself can
+ *  answer for: the card renders them as cross-reference links. */
 export interface SourceHit {
   lang: string;
   name: string;
@@ -595,6 +596,7 @@ export interface SourceHit {
   license: string;
   via_form: string | null;
   entries: DictEntry[];
+  linked?: string[];
 }
 /** A "did you mean" word when no source has a hit. */
 export interface DictSuggestion { word: string; norm: string; lang: string }
@@ -634,6 +636,8 @@ export interface Catalog {
   sources: SourceRow[];
   cfg: SourceCfg;
 }
+/** A pack download in flight: `got` of `total` bytes for `lang` (Settings shows the percent). */
+export interface DictProgress { lang: string; got: number; total: number }
 
 export interface Backend {
   /** `exclude`: full paths taken out of the stream before `offset` / `limit` and `total` apply (the picture
@@ -770,6 +774,8 @@ export interface Backend {
   dictSetSources(cfg: SourceCfg): Promise<Catalog>;
   /** Download and checksum a language pack; resolves to the catalog after the install. */
   dictInstall(lang: string): Promise<Catalog>;
+  /** Bytes arriving for the pack being installed (`dict-progress`). */
+  onDictProgress(cb: (p: DictProgress) => void): Promise<() => void>;
   dictRemove(lang: string): Promise<Catalog>;
   /** Open the folder the packs live in (manual installs and removals). */
   dictOpenFolder(): Promise<void>;

@@ -36,8 +36,27 @@ test("a bare word is a dictionary lookup, in any script", () => {
 test("two words are a file search, not a definition", () => {
   assert.equal(dictPhrase(p("new york")), null);
   assert.equal(dictPhrase(p("bank account")), null);
-  assert.equal(dictPhrase(p("a")), null); // one letter is not worth a card
+  assert.equal(dictPhrase(p("a")), null); // one Latin letter is not worth a card
   assert.equal(dictPhrase(p("bank.png")), null);
+});
+
+test("one character is a word in a dense script, two are not", () => {
+  assert.equal(dictPhrase(p("猫")), "猫"); // Han: one character is a word
+  assert.equal(dictPhrase(p("東京")), "東京");
+  assert.equal(dictPhrase(p("日本語")), "日本語");
+  assert.equal(dictPhrase(p("ひらがな")), "ひらがな"); // kana
+  assert.equal(dictPhrase(p("한국")), "한국"); // Hangul
+  assert.equal(dictPhrase(p("ш")), null); // Cyrillic still needs two
+  assert.equal(dictPhrase(p("шум")), "шум");
+});
+
+test("accented and inflected Latin words are looked up, a URL and a file name are not", () => {
+  assert.equal(dictPhrase(p("chevaux")), "chevaux");
+  assert.equal(dictPhrase(p("Straße")), "Straße");
+  assert.equal(dictPhrase(p("naïve")), "naïve");
+  assert.equal(dictPhrase(p("https://example.com/bank")), null);
+  assert.equal(dictPhrase(p("report.pdf")), null);
+  assert.equal(dictPhrase(p("C:\\words\\bank")), null);
 });
 
 test("filters turn the lookup off (the text is not a word on its own)", () => {

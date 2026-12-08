@@ -1,5 +1,5 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
-import type { Backend, Catalog, DictResult, DiskUsage, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateState } from "./types";
+import type { Backend, Catalog, DictProgress, DictResult, DiskUsage, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateState } from "./types";
 
 interface TauriGlobal {
   core: {
@@ -176,6 +176,7 @@ function tauriBackend(t: TauriGlobal): Backend {
     dictSetSources: (cfg) => inv<Catalog>("dict_set_sources", { cfg }),
     dictInstall: (lang) => inv<Catalog>("dict_install", { lang }),
     dictRemove: (lang) => inv<Catalog>("dict_remove", { lang }),
+    onDictProgress: (cb) => t.event.listen<DictProgress>("dict-progress", (e) => cb(e.payload)),
     dictOpenFolder: () => inv("dict_open_folder"),
     libraryDims: (paths) => inv<([number, number] | null)[]>("library_dims", { paths }),
   };
