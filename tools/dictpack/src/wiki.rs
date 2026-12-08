@@ -20,14 +20,15 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use flate2::read::MultiGzDecoder;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::today_iso;
 
-/// Size policy from PRD §5.3: a download pack is capped at 40 MB.
-pub const DEFAULT_MAX_BYTES: u64 = 40 * 1024 * 1024;
+/// No size cap: a pack is a download, not part of the installer (PRD §5.3 amended 2026-12-08,
+/// user decision). `0` means "ship whole"; a trim pass only runs when a caller asks for one.
+pub const DEFAULT_MAX_BYTES: u64 = 0;
 
 pub struct Options {
     /// `build/dict-src`: holds the wiktextract blobs, `omw-*` dirs and the WordNet files.
@@ -225,7 +226,9 @@ impl PackWriter {
              PRAGMA journal_mode = OFF;
              PRAGMA synchronous = OFF;
              PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = -16000;",
+             -- 64 MB per open pack. 16 MB made SQLite evict dirty pages continuously once a
+             -- pack grew past it, which on a spinning disk collapsed the build to ~11k lines/min.
+             PRAGMA cache_size = -65536;",
         )
         .map_err(|e| format!("pragmas {}: {e}", path.display()))?;
         conn.execute_batch(winseek_dict::SCHEMA_SQL)
@@ -758,6 +761,93 @@ fn write_notice(dir: &Path, stats: &[PackStat]) -> Result<(), String> {
     let path = dir.join("dict-NOTICE.txt");
     std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
     Ok(())
+}
+
+/// `--manifest <dir>`: rewrite `manifest.json` and `dict-NOTICE.txt` from the packs already on
+/// disk. A per-language build writes a single-row manifest of its own, so a run that builds one
+/// language at a time ends here instead of letting the last process publish a one-pack catalog.
+/// Every pack is checked against its own `meta` counts first: a half-written file must fail the
+/// run, not get a sha256 published as if it were complete.
+pub fn rebuild_manifest(dir: &Path) -> Result<Vec<PackStat>, String> {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("read {}: {e}", dir.display()))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(tag) = name
+            .strip_prefix("dict-")
+            .and_then(|rest| rest.strip_suffix(".db"))
+        else {
+            continue;
+        };
+        if tag.is_empty() {
+            continue;
+        }
+        found.push((tag.to_string(), entry.path()));
+    }
+    if found.is_empty() {
+        return Err(format!("no dict-*.db packs in {}", dir.display()));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut stats = Vec::with_capacity(found.len());
+    for (tag, path) in found {
+        let info = winseek_dict::schema::check_file(&path)?;
+        if info.kind != "language" {
+            eprintln!(
+                "    {tag}: meta.kind is {:?}, not a language pack - left out of the manifest",
+                info.kind
+            );
+            continue;
+        }
+        if info.lang != tag {
+            return Err(format!(
+                "{}: meta.lang is {:?} but the file name says {tag}",
+                path.display(),
+                info.lang
+            ));
+        }
+        let conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("open {}: {e}", path.display()))?;
+        let (entries, senses, forms, translations, ipa) = counts(&conn)?;
+        if (info.entries, info.senses, info.forms) != (entries, senses, forms) {
+            return Err(format!(
+                "{}: meta says {} entries / {} senses / {} forms, the tables hold \
+                 {entries} / {senses} / {forms}",
+                path.display(),
+                info.entries,
+                info.senses,
+                info.forms
+            ));
+        }
+        let flag = |key: &str| -> Result<String, String> {
+            conn.query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| r.get(0))
+                .map_err(|e| format!("{}: meta.{key}: {e}", path.display()))
+        };
+        let native = flag("native")? == "1";
+        let trimmed = flag("trimmed")? == "1";
+        stats.push(PackStat {
+            tag: tag.clone(),
+            file: format!("dict-{tag}.db"),
+            bytes: file_bytes(&path)?,
+            sha256: sha256_file(&path)?,
+            entries,
+            senses,
+            forms,
+            translations,
+            ipa,
+            native,
+            trimmed,
+        });
+    }
+    if stats.is_empty() {
+        return Err(format!("no language packs to publish in {}", dir.display()));
+    }
+    write_manifest(dir, &stats)?;
+    write_notice(dir, &stats)?;
+    Ok(stats)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1617,6 +1707,74 @@ mod tests {
         let manifest = std::fs::read_to_string(packs.join("manifest.json")).unwrap();
         assert!(manifest.contains("\"version\": 2"), "{manifest}");
         assert!(manifest.contains("\"lang\":\"fr\""), "{manifest}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--manifest` republishes the catalog from the packs on disk, so one-language-at-a-time
+    /// builds cannot leave a one-row catalog behind, and a pack whose meta lies is refused
+    /// instead of getting a sha256 published as if it were complete.
+    #[test]
+    fn manifest_is_rebuilt_from_the_packs_on_disk() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let dir =
+            std::env::temp_dir().join(format!("winseek-dictpack-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        let packs = dir.join("packs");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&packs).unwrap();
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(
+            concat!(
+                r#"{"word":"chat","lang":"French","lang_code":"fr","pos":"noun","senses":[{"glosses":["cat"]}]}"#,
+                "\n",
+                r#"{"word":"Haus","lang":"German","lang_code":"de","pos":"noun","senses":[{"glosses":["house"]}]}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("raw-wiktextract-data.jsonl.gz"),
+            gz.finish().unwrap(),
+        )
+        .unwrap();
+
+        // Two single-language builds, the way the script runs them: each writes its own manifest.
+        for lang in ["fr", "de"] {
+            build(&Options {
+                src: src.clone(),
+                packs: packs.clone(),
+                langs: vec![lang.to_string()],
+                max_bytes: 0,
+            })
+            .unwrap();
+        }
+        std::fs::write(packs.join("manifest.json.tmp"), b"leftover").unwrap();
+
+        let stats = rebuild_manifest(&packs).unwrap();
+        assert_eq!(
+            stats.iter().map(|s| s.tag.as_str()).collect::<Vec<_>>(),
+            ["de", "fr"]
+        );
+        assert!(stats.iter().all(|s| s.sha256.len() == 64));
+        let manifest = std::fs::read_to_string(packs.join("manifest.json")).unwrap();
+        assert!(manifest.contains("\"lang\":\"de\""), "{manifest}");
+        assert!(manifest.contains("\"lang\":\"fr\""), "{manifest}");
+        assert_eq!(manifest.matches("\"bytes\":").count(), 2, "{manifest}");
+
+        // A half-written pack (meta still claims a row the table no longer has) fails the run.
+        let conn = Connection::open(packs.join("dict-de.db")).unwrap();
+        conn.execute("DELETE FROM entry", []).unwrap();
+        drop(conn);
+        let err = rebuild_manifest(&packs).unwrap_err();
+        assert!(err.contains("dict-de.db"), "{err}");
+        assert!(err.contains("the tables hold"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

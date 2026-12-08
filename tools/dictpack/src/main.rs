@@ -31,6 +31,7 @@ fn main() {
     let mut max_mb: u64 = wiki::DEFAULT_MAX_BYTES / (1024 * 1024);
     let mut v3_en: Option<PathBuf> = None;
     let mut verify: Option<PathBuf> = None;
+    let mut manifest: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -38,6 +39,9 @@ fn main() {
             "--packs" => packs = PathBuf::from(args.next().expect("--packs needs a dir")),
             "--v3-en" => v3_en = Some(PathBuf::from(args.next().expect("--v3-en needs a path"))),
             "--verify" => verify = Some(PathBuf::from(args.next().expect("--verify needs a file"))),
+            "--manifest" => {
+                manifest = Some(PathBuf::from(args.next().expect("--manifest needs a dir")))
+            }
             "--max-mb" => {
                 max_mb = args
                     .next()
@@ -63,6 +67,29 @@ fn main() {
         }
         return;
     }
+    if let Some(dir) = manifest {
+        match wiki::rebuild_manifest(&dir) {
+            Ok(stats) => {
+                step("manifest");
+                for s in stats {
+                    println!(
+                        "  {} {} {:.1} MB entries {} senses {} forms {} translations {} ipa {} sha256 {}",
+                        s.tag,
+                        s.file,
+                        s.bytes as f64 / 1_048_576.0,
+                        s.entries,
+                        s.senses,
+                        s.forms,
+                        s.translations,
+                        s.ipa,
+                        s.sha256
+                    );
+                }
+            }
+            Err(e) => fail(&e),
+        }
+        return;
+    }
     if let Some(out) = v3_en {
         if src.as_os_str().is_empty() {
             fail("--v3-en needs --src <dir>");
@@ -76,6 +103,7 @@ fn main() {
         fail(
             "usage: winseek-dictpack --src <dir> --v3-en <dict-en.db>     (English core)\n\
              \x20      winseek-dictpack --src <dir> --packs <dir> --langs fr,de,ja [--max-mb 0]  (0 = no size cap)\n\
+             \x20      winseek-dictpack --manifest <packs dir>   (manifest.json + NOTICE from the packs on disk)\n\
              \x20      winseek-dictpack --verify <pack.db>",
         );
     }
