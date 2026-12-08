@@ -476,6 +476,45 @@ impl PackWriter {
             .execute_batch("COMMIT")
             .map_err(|e| format!("commit {}: {e}", self.tag))?;
 
+        // An entry with no sense cannot answer anything. The Chinese edition alone contributes
+        // 300k+ soft-redirect and empty pages (`00后`, `100米栏`), which is 60% of a zh pack and
+        // pure noise in the catalog. Drop them and their orphan rows before counting anything.
+        let dropped = self
+            .conn
+            .execute(
+                "DELETE FROM entry
+                 WHERE NOT EXISTS (SELECT 1 FROM sense s WHERE s.entry_id = entry.id)",
+                [],
+            )
+            .map_err(|e| format!("prune {}: {e}", self.tag))?;
+        for table in ["form", "translation", "related"] {
+            self.conn
+                .execute(
+                    &format!("DELETE FROM {table} WHERE entry_id NOT IN (SELECT id FROM entry)"),
+                    [],
+                )
+                .map_err(|e| format!("prune {table} {}: {e}", self.tag))?;
+        }
+
+        // `freq` is the only ordering key a language pack has: `pack.rs` sorts by it ascending
+        // and falls back to the headword, which put `CHAT` (an acronym with one sense) above
+        // `chat` (18 senses). Rank by sense count instead - more senses, lower freq - and keep 0
+        // meaning "unknown", the value the read side already sorts last.
+        let ranked = self
+            .conn
+            .execute(
+                "UPDATE entry
+                 SET freq = 1000000 - (SELECT COUNT(*) FROM sense s WHERE s.entry_id = entry.id)",
+                [],
+            )
+            .map_err(|e| format!("rank {}: {e}", self.tag))?;
+        if dropped > 0 {
+            eprintln!(
+                "    {}: dropped {dropped} entries with no definition ({ranked} ranked)",
+                self.tag
+            );
+        }
+
         let native: bool = self
             .conn
             .query_row(
@@ -926,15 +965,37 @@ struct WRel {
 
 /// Wiktextract part of speech → the pack's four-way split plus `other`.
 fn map_pos(pos: Option<&str>) -> String {
-    // Wiktextract spells the class out; WN-LMF uses one letter.
-    match pos.unwrap_or("") {
+    // Wiktextract spells the class out; WN-LMF uses one letter. The four dictionary classes keep
+    // their letter; every other class a Wiktionary edition actually emits keeps a short name of
+    // its own instead of collapsing to "other". `pos_rank` sorts anything it does not know last,
+    // so a phrase/particle/character still lands below n/v/a/r, but the card can say what it is.
+    let short = match pos.unwrap_or("").to_lowercase().as_str() {
         "noun" | "name" | "proper noun" | "n" => "n",
         "verb" | "v" => "v",
         "adj" | "adjective" | "a" | "s" => "a",
         "adv" | "adverb" | "r" => "r",
+        "phrase" => "phrase",
+        "idiom" | "proverb" => "idiom",
+        "prep" | "preposition" => "prep",
+        "conj" | "conjunction" => "conj",
+        "pron" | "pronoun" => "pron",
+        "num" | "numeral" | "number" => "num",
+        "particle" => "particle",
+        "interj" | "interjection" => "interj",
+        "classifier" | "counter" => "classifier",
+        "prefix" => "prefix",
+        "suffix" => "suffix",
+        "infix" => "infix",
+        "article" => "article",
+        "det" | "determiner" => "det",
+        "character" | "han character" => "character",
+        "symbol" => "symbol",
+        "letter" => "letter",
+        "abbrev" | "abbreviation" | "initialism" => "abbrev",
+        "punct" | "punctuation" => "punct",
         _ => "other",
-    }
-    .to_string()
+    };
+    short.to_string()
 }
 
 /// Phonemic (`/…/`) beats phonetic (`[…]`) when both are present: it is what a dictionary
@@ -1204,7 +1265,10 @@ fn awn_attr(e: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> 
 /// Wikitext/HTML → plain text. Deterministic and conservative: anything it cannot read is
 /// dropped rather than shown as `{{…}}` residue.
 pub fn clean(input: &str) -> String {
-    let mut s = decode_entities(input);
+    // MediaWiki behaviour switches (`__NOTITLECONVERT__` on Chinese soft-redirect pages) look
+    // like words but are instructions to the renderer; they are not part of the definition.
+    let input = input.replace("__NOTITLECONVERT__", "");
+    let mut s = decode_entities(&input);
 
     // <ref>…</ref> and any other tag: keep the text between, drop the markup.
     s = drop_tag_blocks(&s, "ref");
@@ -1514,7 +1578,13 @@ mod tests {
         assert_eq!(map_pos(Some("verb")), "v");
         assert_eq!(map_pos(Some("adj")), "a");
         assert_eq!(map_pos(Some("adv")), "r");
-        assert_eq!(map_pos(Some("phrase")), "other");
+        // Classes the English-only pass never saw keep a name of their own instead of "other".
+        assert_eq!(map_pos(Some("phrase")), "phrase");
+        assert_eq!(map_pos(Some("pronoun")), "pron");
+        assert_eq!(map_pos(Some("Han character")), "character");
+        assert_eq!(map_pos(Some("particle")), "particle");
+        assert_eq!(map_pos(Some("initialism")), "abbrev");
+        assert_eq!(map_pos(Some("nonsense-class")), "other");
         assert_eq!(map_pos(None), "other");
     }
 
@@ -1775,6 +1845,85 @@ mod tests {
         let err = rebuild_manifest(&packs).unwrap_err();
         assert!(err.contains("dict-de.db"), "{err}");
         assert!(err.contains("the tables hold"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MediaWiki behaviour switches are instructions, not text: they must not reach a gloss.
+    #[test]
+    fn behaviour_switches_never_reach_a_gloss() {
+        let gloss = clean("__NOTITLECONVERT__ 關於「猫」的發音和釋義，請見「貓」。");
+        assert!(!gloss.contains("__"), "{gloss}");
+        assert!(gloss.contains("猫"), "{gloss}");
+    }
+
+    /// A line with no senses becomes no entry, and the entry with more senses answers first:
+    /// the real pack had `CHAT` (one sense, an acronym) ahead of `chat` (eighteen).
+    #[test]
+    fn entries_without_a_definition_are_dropped_and_senses_set_the_order() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let dir =
+            std::env::temp_dir().join(format!("winseek-dictpack-rank-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("src");
+        let packs = dir.join("packs");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(
+            concat!(
+                r#"{"word":"CHAT","lang":"French","lang_code":"fr","pos":"noun","senses":[{"glosses":["acronym"],"examples":[{"text":"x"}]}],"forms":[{"form":"CHATs"}],"translations":[{"word":"cat","lang_code":"en"}]}"#,
+                "\n",
+                r#"{"word":"chat","lang":"French","lang_code":"fr","pos":"noun","senses":[{"glosses":["cat"]},{"glosses":["online chat"]},{"glosses":["cat (domestic)"]}]}"#,
+                "\n",
+                r#"{"word":"00后","lang":"Chinese","lang_code":"zh","pos":"noun"}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("raw-wiktextract-data.jsonl.gz"),
+            gz.finish().unwrap(),
+        )
+        .unwrap();
+
+        let stats = build(&Options {
+            src,
+            packs: packs.clone(),
+            langs: vec!["fr".to_string()],
+            max_bytes: 0,
+        })
+        .unwrap();
+        assert_eq!(
+            stats[0].entries, 2,
+            "the entry with no definition is not shipped"
+        );
+
+        let engine = winseek_dict::Engine::open(&packs, &dir.join("no-builtin.db"));
+        let hit = engine.lookup("chat");
+        assert_eq!(
+            hit.sources[0].entries[0].headword, "chat",
+            "the richer entry answers first"
+        );
+        assert!(
+            engine.lookup("00后").sources.is_empty(),
+            "a definition-less entry answers nothing"
+        );
+
+        let conn = Connection::open(packs.join("dict-fr.db")).unwrap();
+        let orphans: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM form WHERE entry_id NOT IN (SELECT id FROM entry))
+                      + (SELECT COUNT(*) FROM translation WHERE entry_id NOT IN (SELECT id FROM entry))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphans, 0, "no row points at a dropped entry");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
