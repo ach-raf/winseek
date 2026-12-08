@@ -309,6 +309,18 @@ impl Engine {
         result
     }
 
+    /// The English word of the day for a `YYYY-MM-DD` date. `None` when no English pack answers.
+    pub fn word_of_day(&self, date: &str) -> Option<String> {
+        let pack = self.packs.iter().find(|p| p.info.lang == "en")?;
+        match pack::word_of_day(pack.conn(), date) {
+            Ok(w) => w,
+            Err(e) => {
+                log::warn!("dict: word of the day failed: {e}");
+                None
+            }
+        }
+    }
+
     fn load(&mut self) {
         self.packs.clear();
 

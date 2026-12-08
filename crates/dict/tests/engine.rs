@@ -353,3 +353,32 @@ fn a_gloss_with_no_known_words_has_no_cross_references() {
     let engine = Engine::open(&dir.path, &en);
     assert!(engine.lookup("zzz").sources[0].linked.is_empty());
 }
+
+#[test]
+fn the_word_of_the_day_is_stable_for_a_date_and_part_of_the_common_words() {
+    let mut pack = PackSpec::new("en", "English", "builtin");
+    for i in 1..=60 {
+        pack = pack.entry(EntrySpec::new(&format!("w{i:02}"), "n").freq(i));
+    }
+    let dir = TmpDir::new();
+    let en = pack.write(&dir.path);
+    let engine = Engine::open(&dir.path, &en);
+
+    let first = engine.word_of_day("2026-12-08").expect("a word of the day");
+    assert_eq!(
+        engine.word_of_day("2026-12-08").as_deref(),
+        Some(first.as_str())
+    );
+    assert!(
+        first.starts_with('w'),
+        "picked from the fixture's common words: {first}"
+    );
+
+    // Walk a year of dates: the hash must spread over more than one word.
+    let mut seen = std::collections::HashSet::new();
+    for day in 1..=28 {
+        let d = format!("2026-12-{day:02}");
+        seen.insert(engine.word_of_day(&d).expect("a word"));
+    }
+    assert!(seen.len() > 1, "one word for every day of the month");
+}

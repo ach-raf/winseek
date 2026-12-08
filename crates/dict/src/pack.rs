@@ -294,6 +294,36 @@ pub(crate) fn linked_words(
     Ok(linked)
 }
 
+/// The English entry of the day for a `YYYY-MM-DD` date: the common words (rank 1..5000) indexed
+/// by an FNV-1a hash of the date, so the same build answers the same word on every machine all
+/// day and a different one tomorrow.
+pub(crate) fn word_of_day(conn: &Connection, date: &str) -> Result<Option<String>, String> {
+    const TOP: i64 = 5000;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM entry WHERE freq > 0 AND freq <= ?1",
+            [TOP],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if count <= 0 {
+        return Ok(None);
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in date.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let offset = (hash % count as u64) as i64;
+    conn.query_row(
+        "SELECT headword FROM entry WHERE freq > 0 AND freq <= ?1 ORDER BY norm LIMIT 1 OFFSET ?2",
+        rusqlite::params![TOP, offset],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
 /// Prefix suggestions for a miss: most common first (`freq = 0` last), then shorter, then
 /// alphabetical. Returns `(word, norm)`.
 pub(crate) fn suggest(
