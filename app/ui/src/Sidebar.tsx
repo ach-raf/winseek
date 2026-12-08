@@ -1,9 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { DriveSpace, VolumeStatus } from "./types";
-import { IClean, IColl, IContract, IGear, ILogo, ISearch, ITime, IMin, ICls } from "./icons";
+import { IClean, IColl, IContract, IBook, IGear, ILogo, ISearch, ITime, IMin, ICls } from "./icons";
 import { formatSize } from "./format";
 
-export type Page = "search" | "timeline" | "collections" | "cleanup" | "settings";
+export type Page = "search" | "dictionary" | "timeline" | "collections" | "cleanup" | "settings";
 
 const compact = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n));
 
@@ -41,6 +41,7 @@ export function Sidebar({ page, onPage, status, counts, space, onDrive }: {
     <aside className="side">
       <div className="brand"><span className="logo"><ILogo /></span>winseek</div>
       {item("search", "Search", <ISearch />)}
+      {item("dictionary", "Dictionary", <IBook />)}
       <div className="nlab">Library</div>
       {item("timeline", "Timeline", <ITime />, counts?.timeline)}
       {item("collections", "Collections", <IColl />, counts?.collections)}

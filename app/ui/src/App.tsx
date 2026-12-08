@@ -22,6 +22,7 @@ import { HitRow, Overview, LaunchPreview, launchVerb, type ItemHandlers } from "
 import { baseName, buildHome, buildOverview, bumpMru, meaningOnly, DEFAULT_HOME_QUERIES, EXAMPLE_QUERIES, HOME_ROWS, expandable, fmtMs, isGrid, matchPct, onDrive, ovKeyNear, ovMove, removeMru, restoreMru, scopeDrive, type Expand, type GridCols, type MruEntry, type OvItem } from "./overviewLogic";
 import Library from "./Library";
 import { Sidebar, WindowControls, type Page } from "./Sidebar";
+import Dictionary from "./Dictionary";
 import { IChevL, IExpand, IFilter, IGear, IMag, IX } from "./icons";
 import { portableApps, launchForFilter, makeLaunchGuard } from "./launchLogic";
 import * as qh from "./queryHistory";
@@ -254,6 +255,10 @@ export default function App({ backend }: { backend: Backend }) {
   const [libSeen, setLibSeen] = useState(false);
   const libPage = page === "timeline" || page === "collections" || page === "cleanup";
   useEffect(() => { if (full && libPage) setLibSeen(true); }, [full, libPage]);
+  // The Dictionary page follows the same keep-alive rule: its history and last word survive a
+  // switch to Search and back, and are gone on restart (memory only, as the reference does).
+  const [dictSeen, setDictSeen] = useState(false);
+  const [dictAsk, setDictAsk] = useState<{ word: string; seq: number } | null>(null);
   // Drive scope (the segmented control): "" = all drives, else one letter.
   const [drive, setDrive] = useState("");
   // Per-type result counts of the typed query (the numbers on the filter chips).
@@ -952,12 +957,14 @@ export default function App({ backend }: { backend: Backend }) {
 
   const refocus = useCallback(() => requestAnimationFrame(() => inputRef.current?.focus()), []);
   const openLibrary = useCallback(() => { backend.openLibrary().then(() => backend.hide()).catch(fail); }, [backend, fail]);
-  /** The card's "+N more sources": the full window has room for every matching source (S5 page,
-   *  the grown window until then), and the card expands its own senses. */
-  const openDictFull = useCallback(() => {
-    setDefOpen(true);
+  /** The card's "+N more sources": the full window's Dictionary page, already on that word. */
+  const openDictFull = useCallback((word?: string) => {
+    const w = (word ?? defn?.word ?? "").trim();
+    if (w) setDictAsk((a) => ({ word: w, seq: (a?.seq ?? 0) + 1 }));
+    setDictSeen(true);
+    goPage("dictionary");
     backend.viewSetCurrent("full").then(setViewMode).catch(fail);
-  }, [backend, fail]);
+  }, [backend, defn, fail, goPage]);
   /** Settings opened straight on the Status section (tray item, Ctrl+Shift+L). */
   const openStatus = useCallback(() => {
     setSetupOpen(false);
@@ -1449,10 +1456,11 @@ export default function App({ backend }: { backend: Backend }) {
       if (combos("popup.cheatsheet").some((c) => matchesKey(e, c))) { e.preventDefault(); setCheat((v) => !v); return; }
       if (e.key === "Escape" && guide) { e.preventDefault(); setGuide(false); return; }
       if (e.key === "Escape" && cheat) { e.preventDefault(); setCheat(false); return; }
-      // Full window, another page: the page owns the keyboard. Esc leaves Settings for the search —
-      // unless a confirm dialog inside it is open: that dialog owns the key until it is answered.
+      // Full window, another page: the page owns the keyboard. Esc leaves Settings or the
+      // Dictionary for the search — unless a confirm dialog inside it is open: that dialog owns
+      // the key until it is answered.
       if (full && page !== "search") {
-        if (e.key === "Escape" && page === "settings" && !(e.target as HTMLElement | null)?.closest?.("dialog")) { e.preventDefault(); goPage("search"); refocus(); }
+        if (e.key === "Escape" && (page === "settings" || page === "dictionary") && !(e.target as HTMLElement | null)?.closest?.("dialog")) { e.preventDefault(); goPage("search"); refocus(); }
         return;
       }
       // Alt combos (physical-key matching, so Alt+1 works on AZERTY) must preventDefault:
@@ -2189,7 +2197,7 @@ export default function App({ backend }: { backend: Backend }) {
       {/* The shell is a column everywhere so the jobs strip can sit at the very bottom; the sidebar
           and the page columns live in this row. The strip below is on every screen, both modes. */}
       <div className="shell-row">
-      {full && <Sidebar page={page} onPage={(p) => { setSpaceAt(undefined); goPage(p); if (p === "search") refocus(); }} status={status} space={space} onDrive={showDrive} />}
+      {full && <Sidebar page={page} onPage={(p) => { if (p === "dictionary") setDictSeen(true); setSpaceAt(undefined); goPage(p); if (p === "search") refocus(); }} status={status} space={space} onDrive={showDrive} />}
       <div className="main-col" hidden={full && page !== "search"}>
         {full ? (
           <header className="tbar">
@@ -2343,6 +2351,12 @@ export default function App({ backend }: { backend: Backend }) {
           <Settings backend={backend} t1={t1} models={models} onFolders={setFolders} onRemoveFolder={removeFolder} onExcluded={setExcluded} onPause={pauseIndexing}
                     onSetup={openSetup} onClose={closeSettings} onHide={() => void backend.hide()} onLibrary={() => goPage("timeline")}
                     section={settingsSection} onSection={setSettingsSection} onError={fail} embedded chrome={winControls} />
+        </div>
+      )}
+      {full && dictSeen && (
+        <div className="main-col" hidden={page !== "dictionary"}>
+          <Dictionary backend={backend} active={page === "dictionary"} ask={dictAsk} chrome={winControls}
+                      onBack={() => { goPage("search"); refocus(); }} onError={fail} />
         </div>
       )}
       {full && libSeen && (
