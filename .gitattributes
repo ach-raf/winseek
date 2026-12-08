@@ -1,0 +1,3 @@
+# The StarDict test fixtures are byte-exact: .idx offsets and sizes point into .dict, and the
+# tests compare every file byte-for-byte. Any line-ending conversion would corrupt them.
+crates/dict/tests/fixtures/** -text -diff

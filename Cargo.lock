@@ -5361,6 +5361,7 @@ dependencies = [
 name = "winseek-dict"
 version = "0.3.0"
 dependencies = [
+ "flate2",
  "log",
  "rusqlite",
  "serde",

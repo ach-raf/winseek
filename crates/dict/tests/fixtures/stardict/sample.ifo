@@ -1,0 +1,9 @@
+StarDict's dict ifo file
+version=2.4.2
+wordcount=3
+idxfilesize=39
+bookname=Sample Dictionary
+sametypesequence=m
+description=Sample dictionary for the winseek importer tests.
+Free to use.
+website=https://example.org/sample

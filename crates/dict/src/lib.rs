@@ -11,6 +11,7 @@
 
 pub mod engine;
 pub mod schema;
+pub mod stardict;
 
 mod pack;
 

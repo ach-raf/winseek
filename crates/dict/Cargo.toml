@@ -20,3 +20,7 @@ serde_json = { workspace = true }
 wordnet-lemmatizer = "0.1"
 winseek-dictnorm = { path = "../dictnorm" }
 log = "0.4"
+# The StarDict importer unpacks `.dict.dz` (dictzip = gzip) once, at import time. Pure Rust
+# backend on purpose: no C toolchain, and the engine still never touches the network or a
+# Tauri API. `crates/llama` pins the same features.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

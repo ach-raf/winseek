@@ -26,7 +26,8 @@ const SUGGESTIONS_PER_SOURCE: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceCfg {
     pub version: u32,
-    /// Every installed language, in display order.
+    /// Every installed source, in display order. A source id is the language for a built or
+    /// downloaded pack, the file stem for an imported dictionary.
     pub order: Vec<String>,
     /// The subset that answers a lookup. May be empty (the user disabled everything).
     pub enabled: Vec<String>,
@@ -54,6 +55,8 @@ pub struct DictResult {
 /// inflected form: the card renders `chevaux → cheval`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceHit {
+    /// The source id: the language for a built/downloaded pack, the file stem for an import.
+    pub id: String,
     pub lang: String,
     pub name: String,
     pub kind: String,
@@ -121,6 +124,11 @@ pub struct Catalog {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceRow {
+    /// The config key: the language for a built or downloaded pack (`en`, `fr`), the file stem
+    /// for an imported one (`dict-imp-websters-1913`). Two dictionaries in one language — a
+    /// built English core plus an imported Webster's — are two sources, so config keys on this,
+    /// never on `lang`.
+    pub id: String,
     pub lang: String,
     pub name: String,
     pub kind: String,
@@ -134,6 +142,7 @@ pub struct SourceRow {
 }
 
 struct Pack {
+    id: String,
     info: PackInfo,
     path: PathBuf,
     bytes: u64,
@@ -142,7 +151,7 @@ struct Pack {
 
 impl Pack {
     fn enabled(&self, cfg: &SourceCfg) -> bool {
-        cfg.enabled.iter().any(|l| l == &self.info.lang)
+        cfg.enabled.iter().any(|id| id == &self.id)
     }
 }
 
@@ -194,6 +203,7 @@ impl Engine {
                 .packs
                 .iter()
                 .map(|p| SourceRow {
+                    id: p.id.clone(),
                     lang: p.info.lang.clone(),
                     name: p.info.name.clone(),
                     kind: p.info.kind.clone(),
@@ -219,7 +229,7 @@ impl Engine {
     /// Unknown languages are dropped rather than written back, so a deleted pack cannot
     /// linger in the config. Every write logs the resulting order.
     pub fn set_sources(&mut self, cfg: SourceCfg) -> Catalog {
-        let installed: Vec<String> = self.packs.iter().map(|p| p.info.lang.clone()).collect();
+        let installed: Vec<String> = self.packs.iter().map(|p| p.id.clone()).collect();
         let cfg = sanitize(cfg, &installed);
         match write_cfg(&self.root, &cfg) {
             Ok(()) => log::info!(
@@ -273,6 +283,7 @@ impl Engine {
                         Vec::new()
                     });
                     let mut hit = SourceHit {
+                        id: pack.id.clone(),
                         lang: pack.info.lang.clone(),
                         name: pack.info.name.clone(),
                         kind: pack.info.kind.clone(),
@@ -282,7 +293,7 @@ impl Engine {
                         entries,
                         linked,
                     };
-                    if pack.info.lang == "en" {
+                    if pack.info.kind == "builtin" {
                         self.attach_translations(&mut hit, &norm);
                     }
                     sources.push(hit);
@@ -311,7 +322,7 @@ impl Engine {
 
     /// The English word of the day for a `YYYY-MM-DD` date. `None` when no English pack answers.
     pub fn word_of_day(&self, date: &str) -> Option<String> {
-        let pack = self.packs.iter().find(|p| p.info.lang == "en")?;
+        let pack = self.packs.iter().find(|p| p.info.kind == "builtin")?;
         match pack::word_of_day(pack.conn(), date) {
             Ok(w) => w,
             Err(e) => {
@@ -335,6 +346,7 @@ impl Engine {
                         info.entries
                     );
                     self.packs.push(Pack {
+                        id: info.lang.clone(),
                         info,
                         path: self.builtin.clone(),
                         bytes,
@@ -383,11 +395,20 @@ impl Engine {
                     continue;
                 }
             };
-            if self.packs.iter().any(|p| p.info.lang == info.lang) {
+            // A built or downloaded pack answers under its language; an imported dictionary
+            // answers under its file name, so it can sit beside the built English core.
+            let id = if info.kind == crate::stardict::IMPORT_KIND {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| info.lang.clone())
+            } else {
+                info.lang.clone()
+            };
+            if self.packs.iter().any(|p| p.id == id) {
                 log::warn!(
                     "dict: {} skipped, {} is already installed",
                     path.display(),
-                    info.lang
+                    id
                 );
                 continue;
             }
@@ -399,6 +420,7 @@ impl Engine {
             );
             let bytes = file_bytes(&path);
             self.packs.push(Pack {
+                id,
                 info,
                 path,
                 bytes,
@@ -406,7 +428,7 @@ impl Engine {
             });
         }
 
-        let installed: Vec<String> = self.packs.iter().map(|p| p.info.lang.clone()).collect();
+        let installed: Vec<String> = self.packs.iter().map(|p| p.id.clone()).collect();
         self.cfg = match read_cfg(&self.root) {
             Some(cfg) => sanitize(cfg, &installed),
             None => SourceCfg {
@@ -428,7 +450,7 @@ impl Engine {
         self.packs.sort_by_key(|p| {
             order
                 .iter()
-                .position(|l| l == &p.info.lang)
+                .position(|id| id == &p.id)
                 .unwrap_or(usize::MAX)
         });
     }
@@ -609,24 +631,25 @@ fn write_cfg(root: &Path, cfg: &SourceCfg) -> Result<(), String> {
     }
 }
 
-/// Keep only installed languages, in a stable order, with new packs appended.
+/// Keep only installed sources, in a stable order, with new packs appended. `installed` holds
+/// source ids (a language for a pack, a file stem for an imported dictionary).
 fn sanitize(cfg: SourceCfg, installed: &[String]) -> SourceCfg {
     let known: HashSet<&str> = installed.iter().map(String::as_str).collect();
     let mut order: Vec<String> = Vec::new();
-    for lang in cfg.order {
-        if known.contains(lang.as_str()) && !order.contains(&lang) {
-            order.push(lang);
+    for id in cfg.order {
+        if known.contains(id.as_str()) && !order.contains(&id) {
+            order.push(id);
         }
     }
-    for lang in installed {
-        if !order.contains(lang) {
-            order.push(lang.clone());
+    for id in installed {
+        if !order.contains(id) {
+            order.push(id.clone());
         }
     }
     let mut enabled: Vec<String> = Vec::new();
-    for lang in cfg.enabled {
-        if known.contains(lang.as_str()) && order.contains(&lang) && !enabled.contains(&lang) {
-            enabled.push(lang);
+    for id in cfg.enabled {
+        if known.contains(id.as_str()) && order.contains(&id) && !enabled.contains(&id) {
+            enabled.push(id);
         }
     }
     SourceCfg {
