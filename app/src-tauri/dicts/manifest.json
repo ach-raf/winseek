@@ -1,4 +1,17 @@
 {
   "version": 2,
-  "packs": []
+  "packs": [
+    {"lang":"ar","name":"Arabic","kind":"language","schema":"3","file":"dict-ar.db","bytes":146350080,"sha256":"e3bec969f74166847d3664dc114df98d50ac0dd8593c38b73ae8e64066c4a458","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"de","name":"German","kind":"language","schema":"3","file":"dict-de.db","bytes":1123844096,"sha256":"9590c9f3161bde0285ae72ed5d9cdc63eb2914424c307f225d435a424fd380bb","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"es","name":"Spanish","kind":"language","schema":"3","file":"dict-es.db","bytes":514031616,"sha256":"591928d1d533bdf789b017dcf8ee227b1edb2a2c1f9049579cc1f89480134b8a","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"fr","name":"French","kind":"language","schema":"3","file":"dict-fr.db","bytes":1255792640,"sha256":"12fbba68e4271b13fb2966102d46272bf63ee8271c504977e4450262e4c1d9ec","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"it","name":"Italian","kind":"language","schema":"3","file":"dict-it.db","bytes":332562432,"sha256":"3b388d6271db0794f0bf9d5e151e76a9ad248d505234040903d62aff9f9714da","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"ja","name":"Japanese","kind":"language","schema":"3","file":"dict-ja.db","bytes":167526400,"sha256":"13f54bd2445fb9b9093a96d73039fd6480100d696d5e95baa691eb46fb9bc56f","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"ko","name":"Korean","kind":"language","schema":"3","file":"dict-ko.db","bytes":67600384,"sha256":"eb9d56b8e01f263f79bb8b00d75db8c1a22add1044cbb8984db0c9117092b719","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"nl","name":"Dutch","kind":"language","schema":"3","file":"dict-nl.db","bytes":305594368,"sha256":"6ba26ab556e722b60139ba391b8d0ec4a4481f12c4a20d908462beaa065b43cd","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"pl","name":"Polish","kind":"language","schema":"3","file":"dict-pl.db","bytes":315457536,"sha256":"d3b6ce0cae2d942335796dc84365797f4857780bee12f188dca35677fa483f0a","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"pt","name":"Portuguese","kind":"language","schema":"3","file":"dict-pt.db","bytes":230424576,"sha256":"7a22cc05ae37ef7adb0df859bd28db49717bace44b64dcdb36bb56b0b0a9f616","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"ru","name":"Russian","kind":"language","schema":"3","file":"dict-ru.db","bytes":789856256,"sha256":"b19b5b47be85f9b7ebb652f8fd9b9cfc33197fc4139fb14ebe9fd2c9273cfc7a","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true},
+    {"lang":"zh","name":"Chinese","kind":"language","schema":"3","file":"dict-zh.db","bytes":186490880,"sha256":"ee6f409f29f07c1a2c1834751bf6c4c5d92e4e0bfcb607c92fce6d28178dea61","license":"CC BY-SA 3.0","source":"Wiktionary (Wiktextract)","native":true}
+  ]
 }
