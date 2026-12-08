@@ -325,3 +325,31 @@ fn related_words_and_examples_survive_the_read_path() {
     assert_eq!(entry.related[0].kind, "synonym");
     assert_eq!(entry.related[0].lemma, "sprint");
 }
+
+#[test]
+fn gloss_words_that_are_headwords_come_back_as_cross_references() {
+    let dir = TmpDir::new();
+    let en = PackSpec::new("en", "English", "builtin")
+        .entry(EntrySpec::new("bank", "n").sense("a financial institution that holds money"))
+        .entry(EntrySpec::new("financial", "a").sense("about money"))
+        .entry(EntrySpec::new("money", "n").sense("coins and notes"))
+        .write(&dir.path);
+
+    let engine = Engine::open(&dir.path, &en);
+    let hit = &engine.lookup("bank").sources[0];
+
+    // Words the pack answers for, in gloss order; ordinary words and stopwords stay plain.
+    assert_eq!(hit.linked, vec!["financial", "money"]);
+    assert!(!hit.linked.iter().any(|w| w == "that" || w == "a"));
+}
+
+#[test]
+fn a_gloss_with_no_known_words_has_no_cross_references() {
+    let dir = TmpDir::new();
+    let en = PackSpec::new("en", "English", "builtin")
+        .entry(EntrySpec::new("zzz", "n").sense("qwerty uiop"))
+        .write(&dir.path);
+
+    let engine = Engine::open(&dir.path, &en);
+    assert!(engine.lookup("zzz").sources[0].linked.is_empty());
+}

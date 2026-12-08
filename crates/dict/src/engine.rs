@@ -62,6 +62,10 @@ pub struct SourceHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_form: Option<String>,
     pub entries: Vec<DictEntry>,
+    /// Words of this hit's glosses that the same pack can answer for: the card renders them
+    /// as cross-reference links. Empty when no gloss word is a headword.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,6 +268,10 @@ impl Engine {
             };
             match pack::hit(pack.conn(), &candidates) {
                 Ok(Some((entries, via_form))) => {
+                    let linked = pack::linked_words(pack.conn(), &entries).unwrap_or_else(|e| {
+                        log::warn!("dict: {} cross-references failed: {e}", pack.info.lang);
+                        Vec::new()
+                    });
                     let mut hit = SourceHit {
                         lang: pack.info.lang.clone(),
                         name: pack.info.name.clone(),
@@ -272,6 +280,7 @@ impl Engine {
                         license: pack.info.license.clone(),
                         via_form,
                         entries,
+                        linked,
                     };
                     if pack.info.lang == "en" {
                         self.attach_translations(&mut hit, &norm);

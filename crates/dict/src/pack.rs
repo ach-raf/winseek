@@ -232,6 +232,68 @@ pub(crate) fn synset_translations(
     Ok(rows)
 }
 
+/// How many distinct gloss words one hit may check against the pack.
+const LINKED_WORDS_CAP: usize = 400;
+/// One SQL statement binds this many words (well under SQLite's 999-parameter default).
+const LINKED_CHUNK: usize = 200;
+
+/// The words of a hit's glosses that are themselves headwords in this pack.
+///
+/// A cross-reference in Dictionary.app is any word of a definition that the dictionary can
+/// answer for, so the card asks the pack instead of guessing. The tokens come back exactly as
+/// they appear in the gloss (the UI splits the same way), while the membership test is
+/// [`crate::key`] on both sides - the one normalisation rule.
+pub(crate) fn linked_words(
+    conn: &Connection,
+    entries: &[DictEntry],
+) -> Result<Vec<String>, String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in entries {
+        for sense in &entry.senses {
+            for token in sense.gloss.split(|c: char| !c.is_alphanumeric()) {
+                if token.chars().count() < 2 {
+                    continue;
+                }
+                let norm = crate::key(token);
+                if norm.is_empty() || !seen.insert(norm.clone()) {
+                    continue;
+                }
+                if tokens.len() >= LINKED_WORDS_CAP {
+                    break;
+                }
+                tokens.push(token.to_string());
+            }
+        }
+    }
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut linked: Vec<String> = Vec::new();
+    let mut known: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for chunk in tokens.chunks(LINKED_CHUNK) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!("SELECT DISTINCT norm FROM entry WHERE norm IN ({placeholders})");
+        let mut st = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        known.extend(rows);
+    }
+
+    for token in tokens {
+        if known.contains(&crate::key(&token)) {
+            linked.push(token);
+        }
+    }
+    Ok(linked)
+}
+
 /// Prefix suggestions for a miss: most common first (`freq = 0` last), then shorter, then
 /// alphabetical. Returns `(word, norm)`.
 pub(crate) fn suggest(
