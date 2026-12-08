@@ -484,7 +484,8 @@ impl PackWriter {
 
         let mut trimmed = false;
         let mut bytes = file_bytes(&self.pack_path())?;
-        if bytes > max_bytes {
+        // max_bytes == 0 ships the pack whole: no trim pass, no data dropped.
+        if max_bytes != 0 && bytes > max_bytes {
             trimmed = true;
             self.trim_to(max_bytes, bytes)?;
         }

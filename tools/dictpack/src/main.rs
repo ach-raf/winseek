@@ -75,7 +75,7 @@ fn main() {
     if packs.as_os_str().is_empty() || langs.is_empty() {
         fail(
             "usage: winseek-dictpack --src <dir> --v3-en <dict-en.db>     (English core)\n\
-             \x20      winseek-dictpack --src <dir> --packs <dir> --langs fr,de,ja [--max-mb 40]\n\
+             \x20      winseek-dictpack --src <dir> --packs <dir> --langs fr,de,ja [--max-mb 0]  (0 = no size cap)\n\
              \x20      winseek-dictpack --verify <pack.db>",
         );
     }

@@ -20,7 +20,9 @@
 param(
     [string[]]$Langs = @('all'),
     [switch]$NoFetch,
-    [int]$MaxMb = 40
+    # 0 ships the full pack, no trim. The 40 MB cap from PRD 5.3 is off by user decision
+    # (2026-12-08): the packs are a download, not part of the installer.
+    [int]$MaxMb = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,7 +59,8 @@ if ($buildEn) {
 }
 
 if ($packLangs.Count -gt 0) {
-    Step "language packs: $($packLangs -join ', ') (cap $MaxMb MB each)"
+    $capText = if ($MaxMb -eq 0) { 'no cap' } else { "cap $MaxMb MB each" }
+    Step "language packs: $($packLangs -join ', ') ($capText)"
     Invoke-Pack @('--src', $Src, '--packs', $Packs, '--langs', ($packLangs -join ','), '--max-mb', "$MaxMb")
 }
 
