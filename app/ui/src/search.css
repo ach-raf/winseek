@@ -203,6 +203,8 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .dipa { font-family: var(--mono); font-size: 0.875rem; color: var(--fg2); }
 .dfrom { font-size: 0.75rem; color: var(--fg3); }
 .dfrom b { font-weight: 600; color: var(--fg2); }
+/* Look Up's origin chip (S8): a selection and a clipboard fallback must read differently. */
+.dtag { padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--fg2); }
 .dhint { margin-left: auto; font-size: 0.71875rem; color: var(--fg3); white-space: nowrap; }
 .dsense { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 10px; padding: 6px 0; }
 .dsense + .dsense { border-top: 1px solid var(--line); }

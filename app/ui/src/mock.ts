@@ -695,7 +695,7 @@ let agentPathUser = false; // the mock's fake user PATH
 let viewDefault: ViewMode = "compact";
 let viewCurrent: ViewMode = "compact";
 const viewListeners = new Set<(m: ViewMode) => void>();
-let hotkeys: Hotkeys = { popup: "Alt+Space", library: null, clipboard: null };
+let hotkeys: Hotkeys = { popup: "Alt+Space", library: null, clipboard: null, lookup: null };
 let agentLogRows: AgentLogEntry[] = [
   { ts_ms: Date.now() - 42_000, client: "claude-code", tool: "search_files", args: { query: "invoice", type: "docs", modified_after: "this_month" }, ok: true, count: 12, ms: 34 },
   { ts_ms: Date.now() - 30_000, client: "claude-code", tool: "read_text", args: { path: "C:\\Users\\User\\Documents\\invoice.pdf", max_chars: 20000 }, ok: true, ms: 210 },
@@ -1223,6 +1223,7 @@ export const mockBackend: Backend = {
   async onSysSpace() { return () => {}; },
   async onHotkeysChanged() { return () => {}; },
   async onSetQuery() { return () => {}; },
+  async onLookupEmpty() { return () => {}; },
   async agentMcpPath(): Promise<McpPath> {
     await sleep(10);
     return { path: "C:\\Program Files\\winseek\\winseek-mcp.exe", exists: true };

@@ -707,9 +707,10 @@ const HOTKEY_ROWS: { which: keyof Hotkeys; label: string; blurb: string; optiona
   { which: "popup", label: "Shortcut", blurb: "Opens winseek from anywhere. Combine Ctrl, Alt, Shift or Win with a key.", optional: false },
   { which: "library", label: "Open the Library", blurb: "A second shortcut, straight to your photos", optional: true },
   { which: "clipboard", label: "Search the clipboard", blurb: "Opens winseek with whatever you copied as the query", optional: true },
+  { which: "lookup", label: "Look up the selection", blurb: "Opens winseek with the word selected in the current app; falls back to the clipboard when nothing is selected", optional: true },
 ];
 
-/** Settings › Shortcuts: the three global hotkeys, each with a press-to-record field
+/** Settings › Shortcuts: the global hotkeys, each with a press-to-record field
  *  (PRD B9). Recording never swallows keys: every press is captured, Esc cancels, Backspace
  *  clears the held combo, Enter saves a captured combo, Save applies. Removing a bound optional
  *  shortcut goes through the shared are-you-sure gate (askIt below), then unbinds. */

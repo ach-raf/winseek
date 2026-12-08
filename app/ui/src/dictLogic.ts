@@ -47,6 +47,14 @@ export function dictHasHit(r: DictResult): boolean {
   return r.sources.length > 0;
 }
 
+/** The chip the card shows when the word came from the Look Up hotkey (S8): the user must be
+ *  able to tell a selection from a clipboard read, both from a keystroke they just pressed. */
+export function originTag(origin: "selection" | "clipboard" | undefined): string | undefined {
+  if (origin === "selection") return "From your selection";
+  if (origin === "clipboard") return "From the clipboard";
+  return undefined;
+}
+
 /** The text of the card as one clipboard-friendly block: the first source, in the user's
  *  order, exactly as the popup shows it. */
 export function definitionText(r: DictResult): string {

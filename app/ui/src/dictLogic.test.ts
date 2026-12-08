@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dictPhrase, definitionText, dictHasHit } from "./dictLogic.ts";
+import { dictPhrase, definitionText, dictHasHit, originTag } from "./dictLogic.ts";
 import type { Parsed } from "./filters.ts";
 import type { DictEntry, DictResult, SourceHit } from "./types.ts";
 
@@ -117,4 +117,10 @@ test("only the first source is copied, in the user's order", () => {
   ]));
   assert.match(t, /^banque\n1\. n\. établissement financier/);
   assert.doesNotMatch(t, /financial institution/);
+});
+
+test("the Look Up chip names where the word came from", () => {
+  assert.equal(originTag("selection"), "From your selection");
+  assert.equal(originTag("clipboard"), "From the clipboard");
+  assert.equal(originTag(undefined), undefined); // an ordinary typed lookup has no chip
 });

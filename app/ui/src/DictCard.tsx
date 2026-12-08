@@ -56,13 +56,15 @@ function StarButton({ on, toggle, word }: { on: boolean; toggle: () => void; wor
 
 /** One source's answer: headword, IPA, chip, `via_form`, senses (two unless `open`), and —
  *  expanded — examples, cross-reference words, related words, translations and the licence. */
-export function SourcePane({ hit, word, open, onToggle, onWord, hint = true, star }: {
+export function SourcePane({ hit, word, open, onToggle, onWord, hint = true, star, tag }: {
   hit: SourceHit; word: string; open: boolean;
   onToggle?: () => void; onWord?: (word: string) => void;
   /** The popup's "Space expands" hint; the full-window stack has nothing to toggle. */
   hint?: boolean;
   /** Star state + action for the header (the word is saved by headword). */
   star?: { on: boolean; toggle: () => void };
+  /** Where the Look Up hotkey took the word from ("From your selection"). */
+  tag?: string;
 }) {
   const entries = hit.entries;
   const first = entries[0];
@@ -77,6 +79,7 @@ export function SourcePane({ hit, word, open, onToggle, onWord, hint = true, sta
         <span className="dword">{first?.headword ?? word}</span>
         {first?.ipa && <span className="dipa">/{first.ipa}/</span>}
         <span className="dfrom">{sourceChip(hit)}</span>
+        {tag && <span className="dfrom dtag">{tag}</span>}
         {hit.via_form && <span className="dfrom">{hit.via_form} → <b>{first?.headword}</b></span>}
         {hint ? (
           <span className="dhint" onClick={onToggle ? (e) => { e.stopPropagation(); onToggle(); } : undefined}>
@@ -109,8 +112,10 @@ export function SourcePane({ hit, word, open, onToggle, onWord, hint = true, sta
 }
 
 /** A miss: the word, then the pack's suggestions as chips (click = look that word up). */
-export function MissBody({ word, suggestions, onWord }: {
+export function MissBody({ word, suggestions, onWord, tag }: {
   word: string; suggestions: DictSuggestion[]; onWord?: (word: string) => void;
+  /** Where the Look Up hotkey took the word from. */
+  tag?: string;
 }) {
   const chips = suggestions.slice(0, 8);
   return (
@@ -118,6 +123,7 @@ export function MissBody({ word, suggestions, onWord }: {
       <div className="dhead">
         <span className="dword">{word}</span>
         <span className="dfrom">No entry</span>
+        {tag && <span className="dfrom dtag">{tag}</span>}
       </div>
       <p className="dgloss">No entry for <b>{word}</b>{chips.length ? " — did you mean:" : "."}</p>
       {chips.length > 0 && (
@@ -132,11 +138,13 @@ export function MissBody({ word, suggestions, onWord }: {
 }
 
 /** The popup card's body: the first source with a hit, otherwise the miss card. */
-export function DefinitionBody({ result, open, onToggle, onWord, star }: {
+export function DefinitionBody({ result, open, onToggle, onWord, star, tag }: {
   result: DictResult; open: boolean; onToggle?: () => void; onWord?: (word: string) => void;
   star?: { on: boolean; toggle: () => void };
+  /** Where the Look Up hotkey took the word from (popup card only). */
+  tag?: string;
 }) {
   const hit = result.sources[0];
-  if (!hit) return <MissBody word={result.word} suggestions={result.suggestions} onWord={onWord} />;
-  return <SourcePane hit={hit} word={result.word} open={open} onToggle={onToggle} onWord={onWord} star={star} />;
+  if (!hit) return <MissBody word={result.word} suggestions={result.suggestions} onWord={onWord} tag={tag} />;
+  return <SourcePane hit={hit} word={result.word} open={open} onToggle={onToggle} onWord={onWord} star={star} tag={tag} />;
 }

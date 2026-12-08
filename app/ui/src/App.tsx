@@ -5,7 +5,7 @@ import { backspaceDropsChip, hasRanges, kindScope, nameQuery, parseQuery, rangeC
 import { partQuery, wordQuery } from "./pictureRank";
 import { usePicChunks } from "./usePicChunks";
 import { pathQueryFromPaste } from "./pathNorm";
-import { definitionText, dictPhrase, dictHasHit } from "./dictLogic";
+import { definitionText, dictPhrase, dictHasHit, originTag } from "./dictLogic";
 import { fitMenuRect } from "./popupLogic";
 import { previewSelectionText } from "./previewLogic";
 import { fendCalc, preloadFend } from "./fend";
@@ -506,6 +506,9 @@ export default function App({ backend }: { backend: Backend }) {
   );
   const [defn, setDefn] = useState<DictResult | null>(null);
   const [defOpen, setDefOpen] = useState(false);
+  // The Look Up hotkey (S8) tells us where the query came from; the card says so, but only while
+  // the box still holds that exact word (typing anything else drops the tag).
+  const [defFrom, setDefFrom] = useState<{ text: string; origin: "selection" | "clipboard" } | null>(null);
   // Saved words: one list, loaded once, replaced whole by every toggle (the backend answers with
   // the new list, so the card, the Dictionary page and Settings cannot disagree).
   const [vocab, setVocab] = useState<string[]>([]);
@@ -841,6 +844,7 @@ export default function App({ backend }: { backend: Backend }) {
       // frame drops the first keystrokes. The refetch (epoch) is a low-priority transition behind it.
       inputRef.current?.focus();
       inputRef.current?.select();
+      setDefFrom(null); // a fresh show starts with no Look Up origin
       startTransition(() => setEpoch((e) => e + 1));
       if (summaryRef.current) setCounting(false); // the "indexed N files" line is one-shot
       requestAnimationFrame(() => { inputRef.current?.focus(); });
@@ -888,11 +892,13 @@ export default function App({ backend }: { backend: Backend }) {
     return () => { dead = true; off?.(); };
   }, [backend]);
 
-  // The clipboard hotkey: the app shows the popup, we fill the box (PRD B9, P1).
+  // The clipboard / Look Up hotkey: the app shows the popup, we fill the box (PRD B9, S8). The
+  // `origin` from Look Up tags the definition card (selection vs clipboard fallback).
   useEffect(() => {
     let off: (() => void) | undefined, dead = false;
-    backend.onSetQuery(({ query }) => {
+    backend.onSetQuery(({ query, origin }) => {
       setQuery(pathQueryFromPaste(query) ?? query);
+      setDefFrom(origin ? { text: query, origin } : null);
       requestAnimationFrame(() => { inputRef.current?.focus(); inputRef.current?.select(); });
     }).then((u) => (dead ? u() : (off = u)));
     return () => { dead = true; off?.(); };
@@ -935,6 +941,16 @@ export default function App({ backend }: { backend: Backend }) {
     console.error("winseek action failed:", e);
     flash(errText(e), false, 3500);
   }, [flash]);
+
+  // Look Up with nothing to look up: the popup is already open and focused, so say why the box is
+  // empty in the toast line — never a dialog (PRD §9).
+  useEffect(() => {
+    let off: (() => void) | undefined, dead = false;
+    backend.onLookupEmpty(() =>
+      flash("Nothing is selected and the clipboard is empty — type the word instead.", false, 3000),
+    ).then((u) => (dead ? u() : (off = u)));
+    return () => { dead = true; off?.(); };
+  }, [backend, flash]);
 
   /** Star / unstar a word: the backend answers with the whole list, which becomes the state. */
   const toggleStar = useCallback((word: string) => {
@@ -2316,7 +2332,9 @@ export default function App({ backend }: { backend: Backend }) {
                         defStar={defn && dictHasHit(defn) ? {
                           on: vocab.some((v) => v.toLowerCase() === (defn.sources[0]?.entries[0]?.headword ?? defn.word).toLowerCase()),
                           toggle: () => toggleStar(defn.sources[0]?.entries[0]?.headword ?? defn.word),
-                        } : undefined} />
+                        } : undefined}
+                        defTag={defFrom && dictQuery && defFrom.text.trim().toLowerCase() === dictQuery.toLowerCase()
+                          ? originTag(defFrom.origin) : undefined} />
             ) : loaded && !waitingSem ? (
               <div className="none">
                 {meaningScope && parsed.text.trim().length < 2

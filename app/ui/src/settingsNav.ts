@@ -62,6 +62,7 @@ export const SETTING_INDEX: SettingEntry[] = [
   { id: "hotkey-popup", section: "shortcuts", title: "Shortcut", keywords: "hotkey keyboard alt space global open popup rebind" },
   { id: "hotkey-library", section: "shortcuts", title: "Open the Library", keywords: "hotkey keyboard shortcut library photos second" },
   { id: "hotkey-clipboard", section: "shortcuts", title: "Search the clipboard", keywords: "hotkey keyboard shortcut clipboard copied paste" },
+  { id: "hotkey-lookup", section: "shortcuts", title: "Look up the selection", keywords: "hotkey keyboard shortcut look up selection selected word define system wide" },
   { id: "folders", section: "indexing", title: "Folders to index", keywords: "folders add remove scope drives index" },
   { id: "excluded", section: "indexing", title: "Skipped folders", keywords: "never index exclude skip folder hide search ignored folders" },
   { id: "code", section: "indexing", title: "Index source code", keywords: "code gitignore programming files prefix" },

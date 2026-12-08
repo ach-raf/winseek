@@ -457,6 +457,8 @@ export interface Hotkeys {
   popup: string | null;
   library: string | null;
   clipboard: string | null;
+  /** System-wide Look Up: the word selected in the foreground app (or the clipboard). */
+  lookup: string | null;
 }
 /** Agent access: strictly read-only, so the only switch is on/off plus which contents may be read. */
 export interface AgentConfig {
@@ -873,7 +875,7 @@ export interface Backend {
   hotkeysGet(): Promise<Hotkeys>;
   /** Registers the new combination (or unbinds with null); rejects with a user-facing message
    *  when another app owns it — the previous shortcut keeps working. */
-  hotkeysSet(which: "popup" | "library" | "clipboard", combo: string | null): Promise<Hotkeys>;
+  hotkeysSet(which: "popup" | "library" | "clipboard" | "lookup", combo: string | null): Promise<Hotkeys>;
   /** Release (true) / restore (false) every global hotkey while the recorder is open. */
   hotkeysCapture(on: boolean): Promise<void>;
   /** Fired after any binding changed (also from another window). */
@@ -881,8 +883,11 @@ export interface Backend {
    *  native side reports it (shift = Shift was held too). */
   onSysSpace(cb: (shift: boolean) => void): Promise<() => void>;
   onHotkeysChanged(cb: (h: Hotkeys) => void): Promise<() => void>;
-  /** The clipboard hotkey shows the popup with the clipboard text as the query. */
-  onSetQuery(cb: (p: { query: string }) => void): Promise<() => void>;
+  /** The clipboard hotkey shows the popup with the clipboard text as the query.
+   *  `origin` is set by the Look Up hotkey, which tags the definition card with its source. */
+  onSetQuery(cb: (p: { query: string; origin?: "selection" | "clipboard" }) => void): Promise<() => void>;
+  /** The Look Up hotkey found nothing selected and nothing on the clipboard: hint, never a dialog. */
+  onLookupEmpty(cb: () => void): Promise<() => void>;
 }
 
 /** Bytes on one drive (sidebar card). */

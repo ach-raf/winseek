@@ -43,6 +43,7 @@ test("section labels are searchable", () => {
 test("searchSettings: empty finds nothing, ranks, jumps to rows", () => {
   assert.deepEqual(searchSettings(""), []);
   assert.equal(searchSettings("rebuild")[0]?.id, "rebuild");
+  assert.equal(searchSettings("look up")[0]?.id, "hotkey-lookup");
   assert.ok(searchSettings("download model").some((s) => s.id === "model-embedder"));
   const accent = searchSettings("accent")[0];
   assert.equal(accent?.id, "accent");

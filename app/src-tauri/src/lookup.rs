@@ -224,8 +224,9 @@ pub fn probe() -> Option<Probe> {
     )
 }
 
-/// The `lookup` hotkey: show the popup at once, then pre-fill it when the probe answers. Both the
-/// probe and the show happen off the hotkey thread, so the hotkey queue never waits on another app.
+/// The `lookup` hotkey: probe first (the popup must not take focus before UIA reads it), then show
+/// the popup and pre-fill it. Both happen off the hotkey thread, so its queue never waits on
+/// another app.
 pub fn show_with_lookup(app: &tauri::AppHandle) {
     use std::time::Instant;
     use tauri::Emitter;

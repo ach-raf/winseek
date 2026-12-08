@@ -247,10 +247,12 @@ const WaitTile = memo(function WaitTile({ i, sel, g }: { i: number; sel: boolean
 /** The dictionary card: the first source with a hit, or the miss card with its suggestions.
  *  The markup is shared with the full window's Dictionary page (DictCard.tsx) - one definition
  *  body, two surfaces. */
-function DefinitionCard({ i, sel, d, open, h, onToggle, onWord, onMore, star }: {
+function DefinitionCard({ i, sel, d, open, h, onToggle, onWord, onMore, star, tag }: {
   i: number; sel: boolean; d: DictResult; open: boolean; h: ItemHandlers;
   onToggle?: () => void; onWord?: (word: string) => void; onMore?: () => void;
   star?: { on: boolean; toggle: () => void };
+  /** Where the Look Up hotkey took the word from. */
+  tag?: string;
 }) {
   const hit = d.sources[0];
   const others = d.sources.length - 1;
@@ -261,7 +263,7 @@ function DefinitionCard({ i, sel, d, open, h, onToggle, onWord, onMore, star }: 
          data-sel={sel ? "1" : undefined} data-i={i}
          aria-label={hit ? `Definition: ${d.word}` : `No entry for ${d.word}`}
          onClick={() => { h.onSelect(i); onToggle?.(); }} onContextMenu={(e) => e.preventDefault()}>
-      <DefinitionBody result={d} open={open} onToggle={onToggle} onWord={onWord} star={star} />
+      <DefinitionBody result={d} open={open} onToggle={onToggle} onWord={onWord} star={star} tag={tag} />
       {hit && !open && more > 0 && <div className="dmore">+{more} more sense{more === 1 ? "" : "s"} · click or Space</div>}
       {others > 0 && (
         <div className="dmore dmoresrc">
@@ -461,7 +463,7 @@ function useGridInner(scrollRef: React.RefObject<HTMLDivElement | null>, active:
   return w;
 }
 
-export function Overview({ onMore, onGridCols, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord, onDefMore, defStar }: {
+export function Overview({ onMore, onGridCols, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord, onDefMore, defStar, defTag }: {
   /** A plain picture grid (the "Other names containing" fold) scrolled near the end of what is loaded. A sparse
    *  grid never asks: it has every position from the start and reads by chunk itself (`sparse.view`). */
   onMore?: () => void;
@@ -485,6 +487,8 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
   onDefMore?: () => void;
   /** Star state for the headword on the card (Saved words). */
   defStar?: { on: boolean; toggle: () => void };
+  /** Where the Look Up hotkey took the word from ("From your selection"). */
+  defTag?: string;
 }) {
   // Section offsets, derived up front: a mutation inside the JSX map closure would be a
   // render-phase write the React compiler can't prove (and would flag).
@@ -516,7 +520,7 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
         }
         if (s.id === "definition" && first?.def) {
           return <DefinitionCard key={s.id} i={start} sel={start === sel} d={first.def} open={!!defOpen} h={handlers}
-                                 onToggle={onDefToggle} onWord={onDefWord} onMore={onDefMore} star={defStar} />;
+                                 onToggle={onDefToggle} onWord={onDefWord} onMore={onDefMore} star={defStar} tag={defTag} />;
         }
         return (
           <section key={s.id} className={"ov-sec s-" + s.id} aria-label={s.title}>
