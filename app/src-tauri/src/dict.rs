@@ -499,7 +499,15 @@ pub async fn dict_lookup(app: tauri::AppHandle, word: String) -> Result<DictResu
     let (_, engine) = app.state::<DictState>().parts()?;
     crate::commands::blocking(move || {
         let engine = engine.lock().unwrap_or_else(|p| p.into_inner());
-        engine.lookup(&word)
+        let result = engine.lookup(&word);
+        // A hit is a lookup worth remembering; the popup fires one per typing pause, and a
+        // miss (a half-typed prefix) must not fill the list with noise.
+        if !result.sources.is_empty() {
+            if let Err(e) = push_word("dict-recent.json", &result.word, RECENT_CAP) {
+                eprintln!("winseek: recent lookups not saved: {e}");
+            }
+        }
+        result
     })
     .await
 }
@@ -621,6 +629,128 @@ pub fn dict_remove(app: tauri::AppHandle, lang: String) -> Result<CatalogView, S
     let cfg = engine.catalog().cfg;
     engine.set_sources(cfg);
     Ok(catalog_of(&layer, &engine, manifest()))
+}
+
+/// A JSON word list on disk: `{"version":1,"words":[...]}`. Newest first, bounded, written
+/// atomically (temp + rename) so a crash cannot leave half a list behind.
+const VOCAB_CAP: usize = 500;
+const RECENT_CAP: usize = 50;
+
+#[derive(Serialize, Deserialize, Default)]
+struct WordList {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    words: Vec<String>,
+}
+
+fn list_path(name: &str) -> Result<PathBuf, String> {
+    let root = crate::tier1::data_root().ok_or("LOCALAPPDATA is not set")?;
+    Ok(root.join(name))
+}
+
+fn read_words(name: &str) -> Vec<String> {
+    let Ok(path) = list_path(name) else {
+        return Vec::new();
+    };
+    match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice::<WordList>(&bytes) {
+            Ok(list) => list.words,
+            Err(e) => {
+                eprintln!(
+                    "winseek: {} is unreadable ({e}); starting an empty list",
+                    path.display()
+                );
+                Vec::new()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            eprintln!("winseek: cannot read {}: {e}", path.display());
+            Vec::new()
+        }
+    }
+}
+
+fn write_words(name: &str, words: &[String]) -> Result<(), String> {
+    let path = list_path(name)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    let body = serde_json::to_vec_pretty(&WordList {
+        version: 1,
+        words: words.to_vec(),
+    })
+    .map_err(|e| format!("encode {name}: {e}"))?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &body).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("replace {}: {e}", path.display()))
+}
+
+/// Put `word` at the front of a list, dropping an older spelling of the same word and anything
+/// past `cap`. Returns the new list (what the caller renders).
+fn push_word(name: &str, word: &str, cap: usize) -> Result<Vec<String>, String> {
+    let word = word.trim();
+    if word.is_empty() {
+        return Ok(read_words(name));
+    }
+    let mut words = read_words(name);
+    let key = winseek_dict::key(word);
+    words.retain(|w| winseek_dict::key(w) != key);
+    words.insert(0, word.to_string());
+    words.truncate(cap);
+    match write_words(name, &words) {
+        Ok(()) => {
+            eprintln!("winseek: {name}: {word} ({} word(s))", words.len());
+            Ok(words)
+        }
+        Err(e) => {
+            eprintln!("winseek: could not persist {name}: {e}");
+            Err(e)
+        }
+    }
+}
+
+/// The starred words, newest first. Empty when nothing is saved or the file is missing.
+#[tauri::command]
+pub fn dict_vocab_list() -> Vec<String> {
+    read_words("dict-vocab.json")
+}
+
+/// Star / unstar a word; answers with the whole list so the UI has one source of truth.
+#[tauri::command]
+pub fn dict_vocab_toggle(word: String) -> Result<Vec<String>, String> {
+    let key = winseek_dict::key(word.trim());
+    if key.is_empty() {
+        return Ok(read_words("dict-vocab.json"));
+    }
+    let mut words = read_words("dict-vocab.json");
+    if words.iter().any(|w| winseek_dict::key(w) == key) {
+        words.retain(|w| winseek_dict::key(w) != key);
+        match write_words("dict-vocab.json", &words) {
+            Ok(()) => eprintln!("winseek: dict-vocab.json: unstarred {word}"),
+            Err(e) => eprintln!("winseek: could not persist dict-vocab.json: {e}"),
+        }
+        Ok(words)
+    } else {
+        push_word("dict-vocab.json", &word, VOCAB_CAP)
+    }
+}
+
+/// The words looked up recently (hits only, newest first, bounded): remembered, never inferred
+/// from whatever is typed in the search box.
+#[tauri::command]
+pub fn dict_recent_list() -> Vec<String> {
+    read_words("dict-recent.json")
+}
+
+/// Today's English word: the UI passes its local `YYYY-MM-DD`, the pack picks by hash, so every
+/// machine with the same pack shows the same word all day.
+#[tauri::command]
+pub fn dict_word_of_day(app: tauri::AppHandle, date: String) -> Result<Option<String>, String> {
+    let (_, engine) = app.state::<DictState>().parts()?;
+    let engine = engine.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(engine.word_of_day(&date))
 }
 
 #[tauri::command]
