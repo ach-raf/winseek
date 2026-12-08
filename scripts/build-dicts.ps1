@@ -9,9 +9,9 @@
     powershell -ExecutionPolicy Bypass -File scripts\build-dicts.ps1 -Langs fr -NoFetch
     powershell -ExecutionPolicy Bypass -File scripts\build-dicts.ps1 -Langs all -NoFetch -Out H:\winseek-packs
 
-  `all` is ar,fr,de,es,it,pt,ru,nl,pl,ja,zh,ko. English is the bundled WordNet core
-  (app\src-tauri\resources\dict-en.db), not a Wiktextract pack, and is rebuilt only when
-  `en` or `all` is requested.
+  `all` is en,ar,fr,de,es,it,pt,ru,nl,pl,ja,zh,ko. Every pack, the English WordNet core
+  included, is a download published on the `dicts-v3` release; the installer ships no
+  dictionary data. English is rebuilt only when `en` or `all` is requested.
 
   Every language is built by its own process, which makes the run resumable: on a rerun a pack
   that already verifies is skipped, so an interruption costs at most the language that was in
@@ -45,7 +45,6 @@ $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Src = Join-Path $Root 'build\dict-src'
 $Packs = Join-Path $Root 'app\src-tauri\dicts'
-$En = Join-Path $Root 'app\src-tauri\resources\dict-en.db'
 $Logs = Join-Path $Root 'build\logs'
 $CargoToml = Join-Path $Root 'Cargo.toml'
 $Cargo = (Get-Command cargo -ErrorAction Stop).Source
@@ -55,12 +54,14 @@ if ($Out) {
 } else {
     $Out = $Packs
 }
+# The English core is an ordinary pack file in the output folder, so the manifest pins it.
+$En = Join-Path $Out 'dict-en.db'
 
 # `-File script.ps1 -Langs a,b,c` binds the whole list as ONE string; split before use.
 $Langs = $Langs | ForEach-Object { $_ -split ',' } | Where-Object { $_ }
 
 if ($Langs -contains 'all') {
-    $Langs = @('ar', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
+    $Langs = @('en', 'ar', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'nl', 'pl', 'ja', 'zh', 'ko')
 }
 $buildEn = $Langs -contains 'en'
 $packLangs = $Langs | Where-Object { $_ -ne 'en' }
@@ -163,9 +164,7 @@ Step 'manifest + NOTICE from the packs on disk'
 Invoke-Pack @('--manifest', $Out)
 
 Step 'verify every pack in the output folder (meta counts must match the tables)'
-$built = @()
-if ($buildEn) { $built += $En }
-$built += @(Get-ChildItem $Out -Filter 'dict-*.db' | Sort-Object Name | Select-Object -ExpandProperty FullName)
+$built = @(Get-ChildItem $Out -Filter 'dict-*.db' | Sort-Object Name | Select-Object -ExpandProperty FullName)
 foreach ($pack in $built) {
     Invoke-Pack @('--verify', $pack)
 }
@@ -179,7 +178,7 @@ if ($Out -ne $Packs -and -not $NoPublish) {
 
 $shipDir = if ($Out -ne $Packs -and -not $NoPublish) { $Packs } else { $Out }
 
-# The English core ships in the installer; its notice travels with it.
+# The notice ships in the installer (the packs themselves do not).
 $notice = Join-Path $shipDir 'dict-NOTICE.txt'
 if (Test-Path $notice) {
     Copy-Item $notice (Join-Path $Root 'app\src-tauri\resources\dict-NOTICE.txt') -Force

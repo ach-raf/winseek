@@ -4,7 +4,7 @@
 .DESCRIPTION
   Sources land in build\dict-src (gitignored, reproducible from the pinned URLs + hashes):
 
-    wn30.tar.gz                     Princeton WordNet 3.0 — the bundled English core.
+    wn30.tar.gz                     Princeton WordNet 3.0 - the English core pack.
                                     3.0 on purpose: OMW's synset ids are the 3.0 offsets.
     cmudict.dict                    CMU pronouncing dictionary — IPA under English headwords.
     omw-<code>.tar.xz               Open Multilingual WordNet 1.4 — synset translations.

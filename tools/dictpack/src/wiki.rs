@@ -20,7 +20,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use flate2::read::MultiGzDecoder;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -35,7 +35,7 @@ pub struct Options {
     pub src: PathBuf,
     /// `app/src-tauri/dicts`.
     pub packs: PathBuf,
-    /// Language tags (`fr`, `de`, …). English is the bundled WordNet core, never a Wiktextract
+    /// Language tags (`fr`, `de`, …). English is the WordNet core pack, never a Wiktextract
     /// pack.
     pub langs: Vec<String>,
     pub max_bytes: u64,
@@ -737,6 +737,7 @@ fn language_name(tag: &str) -> &'static str {
     match tag {
         "ar" => "Arabic",
         "de" => "German",
+        "en" => "English",
         "es" => "Spanish",
         "fr" => "French",
         "it" => "Italian",
@@ -751,21 +752,35 @@ fn language_name(tag: &str) -> &'static str {
     }
 }
 
-/// `manifest.json` v2: the catalog the app bakes in. Every row pins the file it offers.
+/// `manifest.json` v2: the catalog the app bakes in. Every row pins the file it offers. The
+/// English core is a download like any other pack; its `kind` stays `builtin` so lookups know
+/// it is the English headword/translation pack, not a foreign one.
 fn write_manifest(dir: &Path, stats: &[PackStat]) -> Result<(), String> {
     let mut rows: Vec<String> = Vec::new();
     let mut sorted: Vec<&PackStat> = stats.iter().collect();
     sorted.sort_by(|a, b| a.tag.cmp(&b.tag));
     for s in sorted {
+        let (kind, license, source) = if s.tag == "en" {
+            (
+                "builtin",
+                "Princeton WordNet License",
+                "Princeton WordNet 3.0",
+            )
+        } else {
+            ("language", "CC BY-SA 3.0", "Wiktionary (Wiktextract)")
+        };
         rows.push(format!(
-            "    {{\"lang\":\"{}\",\"name\":\"{}\",\"kind\":\"language\",\"schema\":\"3\",\
-             \"file\":\"{}\",\"bytes\":{},\"sha256\":\"{}\",\"license\":\"CC BY-SA 3.0\",\
-             \"source\":\"Wiktionary (Wiktextract)\",\"native\":{}}}",
+            "    {{\"lang\":\"{}\",\"name\":\"{}\",\"kind\":\"{}\",\"schema\":\"3\",\
+             \"file\":\"{}\",\"bytes\":{},\"sha256\":\"{}\",\"license\":\"{}\",\
+             \"source\":\"{}\",\"native\":{}}}",
             s.tag,
             language_name(&s.tag),
+            kind,
             s.file,
             s.bytes,
             s.sha256,
+            license,
+            source,
             s.native
         ));
     }
@@ -792,7 +807,9 @@ fn write_notice(dir: &Path, stats: &[PackStat]) -> Result<(), String> {
          Pronouncing Dictionary (BSD-style).\n\n\
          Synset translations: Open Multilingual WordNet 1.4 (https://omwn.org/), per-wordnet\n\
          licences; the full text travels in each pack's `meta.license_text`.\n\n\
-         Packs in this build: {}\n\n\
+         Packs offered for download: {}\n\
+         No dictionary data is part of the installer: a pack downloads on request and then\n\
+         answers offline.\n\n\
          This data is not code: the packs keep the licences above while the winseek\n\
          application itself remains MIT-licensed.\n",
         langs.join(", ")
@@ -831,7 +848,8 @@ pub fn rebuild_manifest(dir: &Path) -> Result<Vec<PackStat>, String> {
     let mut stats = Vec::with_capacity(found.len());
     for (tag, path) in found {
         let info = winseek_dict::schema::check_file(&path)?;
-        if info.kind != "language" {
+        let is_english_core = tag == "en" && info.kind == "builtin";
+        if info.kind != "language" && !is_english_core {
             eprintln!(
                 "    {tag}: meta.kind is {:?}, not a language pack - left out of the manifest",
                 info.kind
@@ -861,12 +879,23 @@ pub fn rebuild_manifest(dir: &Path) -> Result<Vec<PackStat>, String> {
                 info.forms
             ));
         }
-        let flag = |key: &str| -> Result<String, String> {
+        let flag = |key: &str| -> Result<Option<String>, String> {
             conn.query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| r.get(0))
+                .optional()
                 .map_err(|e| format!("{}: meta.{key}: {e}", path.display()))
         };
-        let native = flag("native")? == "1";
-        let trimmed = flag("trimmed")? == "1";
+        // The English core is built by the WordNet pass, which does not write the Wiktextract
+        // `native`/`trimmed` flags; absent means false. A language pack must carry both.
+        let native = match flag("native")? {
+            Some(v) => v == "1",
+            None if is_english_core => false,
+            None => return Err(format!("{}: meta.native is missing", path.display())),
+        };
+        let trimmed = match flag("trimmed")? {
+            Some(v) => v == "1",
+            None if is_english_core => false,
+            None => return Err(format!("{}: meta.trimmed is missing", path.display())),
+        };
         stats.push(PackStat {
             tag: tag.clone(),
             file: format!("dict-{tag}.db"),
@@ -1641,7 +1670,7 @@ mod tests {
         assert_eq!(stats[0].entries, 1);
         assert!(stats[0].native);
 
-        let engine = winseek_dict::Engine::open(&packs, &dir.join("no-builtin.db"));
+        let engine = winseek_dict::Engine::open(&packs);
         let hit = engine.lookup("كتاب");
         let entry = &hit.sources[0].entries[0];
         assert_eq!(
@@ -1756,7 +1785,7 @@ mod tests {
         assert_eq!(info.schema, "3");
         assert_eq!(info.entries, 2);
 
-        let engine = winseek_dict::Engine::open(&packs, &dir.join("no-builtin.db"));
+        let engine = winseek_dict::Engine::open(&packs);
         let hit = engine.lookup("chat");
         assert_eq!(hit.sources.len(), 1, "the pack answers");
         let entry = &hit.sources[0].entries[0];
@@ -1903,7 +1932,7 @@ mod tests {
             "the entry with no definition is not shipped"
         );
 
-        let engine = winseek_dict::Engine::open(&packs, &dir.join("no-builtin.db"));
+        let engine = winseek_dict::Engine::open(&packs);
         let hit = engine.lookup("chat");
         assert_eq!(
             hit.sources[0].entries[0].headword, "chat",

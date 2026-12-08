@@ -1,6 +1,6 @@
 //! Builds the schema-v3 packs that ship with winseek:
 //!
-//! - `--v3-en`: the bundled English core from Princeton WordNet 3.0 (synsets, glosses,
+//! - `--v3-en`: the English core pack from Princeton WordNet 3.0 (synsets, glosses,
 //!   synonyms) + CMUdict (IPA).
 //! - `--packs`: one language pack per requested tag from Wiktextract (kaikki.org) extracts —
 //!   English-gloss senses, IPA, inflected forms, translations — merged with the native
