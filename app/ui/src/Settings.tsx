@@ -839,11 +839,12 @@ export type { SettingsSection };
 
 /** General first, engine next, add-ons, diagnostics last (the known order); Ctrl+1..8 follow it. */
 
-/** Offline dictionary sources. English is part of the app (WordNet + CMUdict); every other
- *  language is one download, managed here the way Dictionary.app manages its sources. A pack
- *  from an older schema shows `Update`: it is never opened, so it cannot answer half-right.
- *  The first enabled source is the one the popup answers from; order and enablement are
- *  persisted through `dict_set_sources`, and every row re-renders from its answer. */
+/** Offline dictionary sources. Every pack, the English WordNet core included, is one download,
+ *  managed here the way Dictionary.app manages its sources: nothing is bundled with the app.
+ *  A pack from an older schema shows `Update`: it is never opened, so it cannot answer
+ *  half-right. The first enabled source is the one the popup answers from; order and
+ *  enablement are persisted through `dict_set_sources`, and every row re-renders from its
+ *  answer. */
 function DictionarySection({ backend, onError, onDictionary }: { backend: Backend; onError: (e: unknown) => void; onDictionary?: () => void }) {
   const [cat, setCat] = useState<Catalog | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -930,7 +931,7 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
           <span className={"dhandle" + (onDisk && installed.length > 1 ? "" : " off")} aria-hidden="true"
                 title={onDisk ? "Drag to change the answer order" : undefined}>⠿</span>
           <div className="gtxt">
-            <b>{p.name}{p.kind === "builtin" && <span className="dkind">Built in</span>}
+            <b>{p.name}{p.kind === "builtin" && <span className="dkind">Core</span>}
               {isDefault && <span className="dbadge">Default</span>}</b>
             <span>{desc}</span>
           </div>
@@ -945,7 +946,7 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
               </button>
             )}
             {onDisk
-              ? (p.kind === "builtin" ? null : <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.id)} disabled={busy !== null} />)
+              ? <ConfirmButton label="Remove" confirmLabel="Sure? Remove" onConfirm={() => remove(p.id)} disabled={busy !== null} />
               : p.state === "update"
                 ? (p.download_bytes > 0
                     ? <button className="gbtn" onClick={() => install(p.lang)} disabled={busy !== null}>{pct !== null ? `Downloading… ${pct}%` : "Update"}</button>
@@ -959,10 +960,10 @@ function DictionarySection({ backend, onError, onDictionary }: { backend: Backen
   };
   return (
     <>
-      <Grp id="dict-en" title="English" note="Built in. Definitions, examples and pronunciation work with no connection.">
+      <Grp id="dict-en" title="English" note="One download, then definitions, examples and pronunciation work offline. Nothing is bundled with the installer.">
         {builtin.map(row)}
         {!cat && <Row title="English dictionary" desc="Reading installed dictionaries…"><span /></Row>}
-        {cat && builtin.length === 0 && <Row title="English dictionary" desc="Not available in this install"><span className="nums">Missing</span></Row>}
+        {cat && builtin.length === 0 && <Row title="English dictionary" desc="Not offered by this build"><span className="nums">Missing</span></Row>}
       </Grp>
       <Grp id="dict-packs" title="Other languages" note="Each language is one download, then works offline: definitions in that language, plus its words for every English sense. Drag a pack to change which dictionary answers first; a pack from an older build shows Update. You can also add a StarDict dictionary you already have: point at its .ifo file (the .idx and .dict or .dict.dz must sit beside it) and name the language it answers in.">
         {languages.map(row)}

@@ -85,7 +85,7 @@ export const SETTING_INDEX: SettingEntry[] = [
   { id: "l-folders", section: "launcher", title: "Extra program folders", keywords: "folders scan programs portable launcher" },
   { id: "l-reindex", section: "launcher", title: "Re-scan apps", keywords: "catalog rescan refresh apps counts launcher" },
   { id: "l-history", section: "launcher", title: "Usage history", keywords: "history boost clear frequently used launcher" },
-  { id: "dict-en", section: "dictionary", title: "English dictionary", keywords: "dictionary english definitions senses wordnet pronunciation ipa offline built in" },
+  { id: "dict-en", section: "dictionary", title: "English dictionary", keywords: "dictionary english definitions senses wordnet pronunciation ipa offline download" },
   { id: "dict-packs", section: "dictionary", title: "Other languages", keywords: "dictionary translations language packs download install remove arabic spanish italian" },
   { id: "dict-folder", section: "dictionary", title: "Dictionary folder", keywords: "dictionary folder storage open packs files" },
   { id: "a-enabled", section: "agents", title: "Let AI agents search your files", keywords: "agents mcp access read only enable claude" },

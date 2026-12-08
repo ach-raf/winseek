@@ -804,7 +804,7 @@ function animeMeaning(q: string): SemanticHit[] {
   return [...named, ...unnamed];
 }
 
-/** Browser preview of the dictionary catalog: the bundled English pack, one installable
+/** Browser preview of the dictionary catalog: the downloaded English pack, one installable
  *  language, and a pack from the previous schema so every Settings state (Installed /
  *  Download / Update) has a row. S4 styles them; S2 only needs them to exist. */
 const mockSources: SourceRow[] = [

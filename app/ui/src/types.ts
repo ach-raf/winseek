@@ -784,7 +784,7 @@ export interface Backend {
   dictInstall(lang: string): Promise<Catalog>;
   /** Bytes arriving for the pack being installed (`dict-progress`). */
   onDictProgress(cb: (p: DictProgress) => void): Promise<() => void>;
-  /** Remove a source by id (the built-in English pack refuses). */
+  /** Remove a source by id (any installed pack, English included). */
   dictRemove(id: string): Promise<Catalog>;
   /** Import a StarDict dictionary by its `.ifo` path; `lang` is the language it answers in. */
   dictImportStardict(path: string, lang: string): Promise<Catalog>;

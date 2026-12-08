@@ -178,8 +178,8 @@ export default function Dictionary({ backend, active = true, ask, chrome, vocab,
             {wod === null && vocab.length === 0 && recent.length === 0 && (
               <div className="none">
                 <b>Look up a word</b>
-                Type a word above, or pick one from a definition. English is built in; every other
-                language answers once its pack is installed.
+                Type a word above, or pick one from a definition. Download a dictionary pack in
+                Settings to define words offline; English is one download among them.
               </div>
             )}
           </div>
