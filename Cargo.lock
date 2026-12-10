@@ -3476,7 +3476,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "searchd"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "jiff",
  "winseek-folder",
@@ -5314,7 +5314,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "image",
@@ -5348,7 +5348,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
  "jiff",
@@ -5359,7 +5359,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-dict"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "log",
@@ -5372,11 +5372,11 @@ dependencies = [
 
 [[package]]
 name = "winseek-dictnorm"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "winseek-dictpack"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "flate2",
  "quick-xml",
@@ -5390,7 +5390,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-eval"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "image",
  "serde",
@@ -5402,15 +5402,15 @@ dependencies = [
 
 [[package]]
 name = "winseek-folder"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "winseek-index"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "winseek-ipc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5419,7 +5419,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-layout"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "image",
@@ -5428,7 +5428,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-llama"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -5443,7 +5443,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-mcp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5452,11 +5452,11 @@ dependencies = [
 
 [[package]]
 name = "winseek-ntfs"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "winseek-store"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rusqlite",
  "serde",
@@ -5466,7 +5466,7 @@ dependencies = [
 
 [[package]]
 name = "winseek-usn"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "winseek-ntfs",
 ]
