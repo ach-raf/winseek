@@ -27,9 +27,11 @@ use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
 use winseek_dict::{schema, DictResult, Engine, SourceCfg};
 
-/// Downloadable packs live in a versioned GitHub release, not a branch: `master` moves, a tag
-/// does not. `WINSEEK_DICT_BASE` points the installer at a local/server copy for testing.
-const PACK_BASE: &str = "https://github.com/ach-raf/winseek/releases/download/dicts-v3/";
+/// Downloadable packs live in a versioned GitHub release of the data-only repo `winseek-dicts`,
+/// not a branch: `master` moves, a tag does not. They are kept out of this repository's releases
+/// so its release list stays a list of app versions. `WINSEEK_DICT_BASE` points the installer at
+/// a local/server copy for testing.
+const PACK_BASE: &str = "https://github.com/ach-raf/winseek-dicts/releases/download/dicts-v3/";
 const MANIFEST: &str = include_str!("../dicts/manifest.json");
 /// Settings shows a download in these steps; one event per chunk is plenty for a 40 MB pack.
 const PROGRESS_CHUNK: usize = 256 * 1024;

@@ -10,7 +10,8 @@
     powershell -ExecutionPolicy Bypass -File scripts\build-dicts.ps1 -Langs all -NoFetch -Out H:\winseek-packs
 
   `all` is en,ar,fr,de,es,it,pt,ru,nl,pl,ja,zh,ko. Every pack, the English WordNet core
-  included, is a download published on the `dicts-v3` release; the installer ships no
+  included, is a download published on the `dicts-v3` release of the data-only repo
+  `ach-raf/winseek-dicts` (kept off this repository's release list); the installer ships no
   dictionary data. English is rebuilt only when `en` or `all` is requested.
 
   Every language is built by its own process, which makes the run resumable: on a rerun a pack

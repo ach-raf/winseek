@@ -1504,7 +1504,7 @@ export const mockBackend: Backend = {
     return {
       schema: "3",
       folder: "%LOCALAPPDATA%\\winseek\\dicts",
-      base: "https://github.com/ach-raf/winseek/releases/download/dicts-v3/",
+      base: "https://github.com/ach-raf/winseek-dicts/releases/download/dicts-v3/",
       sources: mockSources.map((s) => ({ ...s })),
       cfg: { ...mockCfg, order: [...mockCfg.order], enabled: [...mockCfg.enabled] },
     };

@@ -15,5 +15,5 @@ node_modules/
 # dictionary sources / generated packs (scripts/fetch-dict-data.ps1)
 /build/
 
-# built language packs: published as dicts-v3 release assets, not committed
+# built language packs: published as dicts-v3 assets on ach-raf/winseek-dicts, not committed
 /app/src-tauri/dicts/dict-*.db
