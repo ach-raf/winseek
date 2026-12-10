@@ -50,14 +50,27 @@ export interface FolderEstimate {
   basis: "observed" | "sampled" | "none";
   rate: number | null;
 }
-export interface UpdateState {
-  enabled: boolean;
+export interface UpdateInfo {
+  /** The release version, without the leading v (e.g. "0.5.0"). */
+  version: string;
+  /** The release page on GitHub (release notes, or a manual download). */
+  page: string;
+  /** The installer's size in bytes (0: the release has no Windows installer). */
+  bytes: number;
+  /** False when the release carries no installer to run; `page` is the way in. */
+  installable: boolean;
+}
+export interface UpdateCheck {
+  /** This build's version. */
   current: string;
-  /** A newer release tag, when one was found. */
-  latest: string | null;
-  url: string | null;
-  /** Unix seconds of the last successful check (0 = never). */
-  last_check: number;
+  /** A newer release, when one was found. */
+  update: UpdateInfo | null;
+}
+export interface UpdateProgress {
+  phase: "download" | "verify" | "launch";
+  /** Bytes received (or verified) so far. */
+  got: number;
+  total: number;
 }
 export interface Opened {
   /** The app that was steered to the position; null when the file opened the plain way. */
@@ -742,13 +755,10 @@ export interface Backend {
   tier1Rebuild(): Promise<void>;
   /** Drop every cached "Extract text" result. Returns the pages removed. */
   parseCacheClear(): Promise<number>;
-  /** "Start with Windows" (HKCU Run value). */
-  updatesGet(): Promise<UpdateState>;
-  /** Daily update check on/off. Nothing is sent while off. */
-  updatesSetEnabled(enabled: boolean): Promise<UpdateState>;
-  updatesCheckNow(): Promise<UpdateState>;
-  /** Open the GitHub release page in the browser. */
-  updatesOpenPage(): Promise<void>;
+  /** "Check for updates": asks GitHub for the releases list. Nothing is ever checked on its own. */
+  updatesCheck(): Promise<UpdateCheck>;
+  /** After the offer: verify the release's installer, run it, and exit (the installer reopens winseek). */
+  updatesInstall(version: string): Promise<void>;
   autostartGet(): Promise<boolean>;
   /** Resolves to the state after the change. */
   autostartSet(on: boolean): Promise<boolean>;
@@ -849,8 +859,8 @@ export interface Backend {
   libraryDims(paths: string[]): Promise<([number, number] | null)[]>;
   /** The tray's "Status" item asks the popup to show the status page. */
   onOpenStatus(cb: () => void): Promise<() => void>;
-  /** A daily/manual update check finished (the state may have changed). */
-  onUpdateState(cb: () => void): Promise<() => void>;
+  /** An update install is downloading / verifying / starting the installer. */
+  onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<() => void>;
   // ---- agents (strictly read-only MCP access) ----
   agentGetConfig(): Promise<AgentConfig>;
   /** Saves and applies without a restart. */

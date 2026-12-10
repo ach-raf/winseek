@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, DictProgress, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceCfg, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, DictProgress, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceCfg, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateCheck, UpdateProgress } from "./types";
 import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
 import { refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
@@ -177,30 +177,62 @@ function AutostartRow({ backend, onError }: { backend: Backend; onError: (e: unk
   );
 }
 
-/** Daily check for a newer release. Only tells you (tray + this row) and opens the release page; installs nothing. */
+/** Manual update check. Nothing is ever looked at on its own: the button asks GitHub for the
+ *  public release list, and a newer release is only an offer — the installer downloads and runs
+ *  only when the user says so ("Not now" leaves the build exactly as it is). */
 function UpdatesRow({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
-  const [u, setU] = useState<UpdateState | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState<UpdateCheck | null>(null);
+  const [at, setAt] = useState<number | null>(null);
+  const [busy, setBusy] = useState<"check" | "install" | null>(null);
+  const [prog, setProg] = useState<UpdateProgress | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [declined, setDeclined] = useState(false);
   useEffect(() => {
-    backend.updatesGet().then(setU).catch(onError);
     let off: (() => void) | undefined, dead = false;
-    backend.onUpdateState(() => backend.updatesGet().then(setU).catch(onError)).then((f) => (dead ? f() : (off = f)));
+    backend.onUpdateProgress(setProg).then((f) => (dead ? f() : (off = f)));
     return () => { dead = true; off?.(); };
-  }, [backend, onError]);
-  const change = (v: boolean) => {
-    setU((c) => (c ? { ...c, enabled: v } : c));
-    backend.updatesSetEnabled(v).then(setU).catch((e) => { onError(e); backend.updatesGet().then(setU).catch(onError); });
+  }, [backend]);
+  const runCheck = () => {
+    setBusy("check"); setErr(null); setProg(null); setDeclined(false);
+    backend.updatesCheck()
+      .then((r) => { setState(r); setAt(Date.now()); })
+      .catch((e) => { setErr(errText(e)); onError(e); })
+      .finally(() => setBusy(null));
   };
-  const check = () => { setBusy(true); backend.updatesCheckNow().then(setU).catch(() => {}).finally(() => setBusy(false)); };
-  const note = u?.latest
-    ? `${u.latest} is available.`
-    : u && u.last_check > 0 ? `Up to date (checked ${formatDate(u.last_check * 1000)}).` : "Not checked yet.";
+  const install = (v: string) => {
+    setBusy("install"); setErr(null);
+    // On success winseek exits so the installer can replace it; the promise never settles.
+    backend.updatesInstall(v).catch((e) => { setErr(errText(e)); onError(e); setBusy(null); setProg(null); });
+  };
+  const u = state?.update ?? null;
+  const pct = prog?.phase === "download" && prog.total > 0
+    ? Math.min(100, Math.round((prog.got / prog.total) * 100)) : null;
+  const label = busy !== "install" ? `Download and install (${formatSize(u?.bytes ?? 0)})`
+    : prog?.phase === "verify" ? "Verifying…"
+    : prog?.phase === "launch" ? "Starting…"
+    : pct !== null ? `Downloading… ${pct}%` : "Downloading…";
+  const note = err ? `Could not update: ${err}`
+    : busy === "check" ? "Asking GitHub for the newest release…"
+    : u ? declined
+      ? `${u.version} is available. Nothing was downloaded — winseek ${state?.current} stays as it is.`
+      : u.installable
+        ? `${u.version} is available — you have ${state?.current}.`
+        : `${u.version} is available — you have ${state?.current}; the release has no installer, so its page is the way in.`
+    : state ? `You are on the newest version, ${state.current}${at ? ` (checked ${formatDate(at)})` : ""}.`
+    : "Nothing is checked on its own.";
   return (
-    <Row id="updates" title="Check for updates daily"
-         desc={`Looks at the public GitHub releases once a day and tells you in the tray. It sends nothing about you or this PC and installs nothing. ${note}`}>
-      {u?.latest && <button className="gbtn" onClick={() => backend.updatesOpenPage().catch(onError)}>Open release page</button>}
-      <button className="gbtn" disabled={busy || !u} onClick={check}>{busy ? "Checking…" : "Check now"}</button>
-      <Switch checked={!!u?.enabled} disabled={!u} onChange={change} label="Check for updates daily" />
+    <Row id="updates" title="Check for updates" desc={note}>
+      {u && !declined && u.installable ? (
+        <span className="gbtns">
+          <button className="gbtn" disabled={busy !== null} onClick={() => install(u.version)}>{label}</button>
+          <button className="gbtn" disabled={busy !== null} onClick={() => { setDeclined(true); setErr(null); }}>Not now</button>
+        </span>
+      ) : (
+        <span className="gbtns">
+          {u && <button className="gbtn" onClick={() => backend.openExternal(u.page).catch(onError)}>Release notes</button>}
+          <button className="gbtn" disabled={busy !== null} onClick={runCheck}>{busy === "check" ? "Checking…" : "Check for updates"}</button>
+        </span>
+      )}
     </Row>
   );
 }

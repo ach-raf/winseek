@@ -1,5 +1,5 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
-import type { Backend, Catalog, DictProgress, DictResult, DiskUsage, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateState } from "./types";
+import type { Backend, Catalog, DictProgress, DictResult, DiskUsage, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 interface TauriGlobal {
   core: {
@@ -71,10 +71,8 @@ function tauriBackend(t: TauriGlobal): Backend {
     tier1SetScopes: (include, exclude) => inv<number>("tier1_set_scopes", { include, exclude }),
     tier1RemoveFolder: (path) => inv<number>("tier1_remove_folder", { path }),
     tier1Estimate: (path) => inv<FolderEstimate>("tier1_estimate", { path }),
-    updatesGet: () => inv<UpdateState>("updates_get"),
-    updatesSetEnabled: (enabled) => inv<UpdateState>("updates_set_enabled", { enabled }),
-    updatesCheckNow: () => inv<UpdateState>("updates_check_now"),
-    updatesOpenPage: () => inv("updates_open_page"),
+    updatesCheck: () => inv<UpdateCheck>("updates_check"),
+    updatesInstall: (version) => inv("updates_install", { version }),
     tier1Pause: (paused) => inv("tier1_pause", { paused }),
     tier1GetIgnore: () => inv<IgnoreList>("tier1_get_ignore"),
     tier1SetIgnore: (list) => inv<IgnoreList>("tier1_set_ignore", { list }),
@@ -120,7 +118,7 @@ function tauriBackend(t: TauriGlobal): Backend {
     onSourceChanged: (cb) => t.event.listen("source-changed", cb),
     onFsDelta: (cb) => t.event.listen<FsDelta>("fs-delta", (e) => cb(e.payload)),
     onOpenStatus: (cb) => t.event.listen("open-status", cb),
-    onUpdateState: (cb) => t.event.listen("update-state", cb),
+    onUpdateProgress: (cb) => t.event.listen<UpdateProgress>("update-progress", (e) => cb(e.payload)),
     agentGetConfig: () => inv<AgentConfig>("agent_get_config"),
     agentSetConfig: (cfg) => inv<AgentConfig>("agent_set_config", { cfg }),
     agentLog: (limit) => inv<AgentLogEntry[]>("agent_log", { limit }),

@@ -118,10 +118,8 @@ fn main() {
             service::accent_palette,
             tier1::tier1_status,
             tier1::estimate::tier1_estimate,
-            updates::updates_get,
-            updates::updates_set_enabled,
-            updates::updates_check_now,
-            updates::updates_open_page,
+            updates::updates_check,
+            updates::updates_install,
             tier1::tier1_set_scopes,
             tier1::tier1_remove_folder,
             tier1::tier1_pause,
@@ -218,15 +216,12 @@ fn main() {
                 .enabled(false)
                 .build(app)?;
             app.manage(watcher::ProgressItem(progress.clone()));
-            let update = MenuItemBuilder::with_id("update", "Check for updates").build(app)?;
-            app.manage(updates::TrayItem(update.clone()));
             let library = MenuItemBuilder::with_id("library", "Library").build(app)?;
             let status = MenuItemBuilder::with_id("status", "Status").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let menu = MenuBuilder::new(app)
                 .items(&[
-                    &show, &library, &progress, &pause, &hk_pause, &hk_games, &status, &update,
-                    &quit,
+                    &show, &library, &progress, &pause, &hk_pause, &hk_games, &status, &quit,
                 ])
                 .build()?;
             let hk_games_for_event = hk_games.clone();
@@ -283,7 +278,6 @@ fn main() {
                             eprintln!("winseek: could not save the game-pause choice: {e}");
                         }
                     }
-                    "update" => updates::tray_clicked(app),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -303,7 +297,6 @@ fn main() {
             tray.build(app)?;
             watcher::spawn(app.handle().clone());
             changebus::spawn(app.handle().clone());
-            updates::spawn(app.handle().clone());
             launch::Launcher::start_background(app.handle().clone());
             autostart::init_default();
             models::auto_download(app.handle().clone());

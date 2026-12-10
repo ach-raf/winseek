@@ -52,7 +52,7 @@ export type SettingEntry = { id: string; section: SettingsSection; title: string
 export const SETTING_INDEX: SettingEntry[] = [
   { id: "view", section: "general", title: "Open as", keywords: "popup full window default f11 compact view" },
   { id: "autostart", section: "general", title: "Start with Windows", keywords: "autostart startup tray sign in boot launch" },
-  { id: "updates", section: "general", title: "Check for updates daily", keywords: "update release check github new version" },
+  { id: "updates", section: "general", title: "Check for updates", keywords: "update upgrade release check github new version installer download install" },
   { id: "version", section: "general", title: "Version", keywords: "about app number release" },
   { id: "library", section: "general", title: "Photos and clean up", keywords: "library photos open collections duplicates disk space" },
   { id: "theme", section: "appearance", title: "Theme", keywords: "light dark appearance follow windows custom palette" },

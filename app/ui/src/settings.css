@@ -114,6 +114,9 @@
 .grow .gtxt > span { display: block; font-size: 0.78125rem; line-height: 1.45; color: var(--fg3); overflow-wrap: anywhere; }
 .grow .gtxt > span .gline { display: block; margin-top: 2px; }
 .gctl { display: flex; align-items: center; gap: 8px; flex: none; }
+/* A row whose state shows more than one button: one flex child of .gctl that keeps the same gap
+   (Row clones its child to wire aria-describedby, and a Fragment cannot take props). */
+.gbtns { display: flex; align-items: center; gap: 8px; }
 .grow .val, .gctl .val { font-size: 0.8125rem; color: var(--fg2); font-weight: 500; }
 .grow.kv .val { text-align: right; max-width: 70%; overflow-wrap: anywhere; }
 .grow.kv .gsub { color: var(--fg3); font-size: 0.78125rem; margin-top: 0; font-weight: 400; }

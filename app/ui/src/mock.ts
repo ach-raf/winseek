@@ -5,7 +5,7 @@ import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateState } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
 const EXTS: [string, number][] = [["jpg",1],["png",1],["heic",1],["pdf",2],["docx",2],["xlsx",2],["txt",2],["md",2],["pptx",2],["mp4",3],["mkv",3],["mp3",4],["flac",4],["wav",4],["zip",0],["exe",0],["rs",0],["py",0],["json",0],["log",0]];
@@ -170,7 +170,8 @@ let lastParseAt: number | null = null; // when the parser server was last used (
 let mockProfile: Profile = "balanced";
 let modelsInstalled = params.get("models") === "1";
 let autostart = true;
-let updatesOn = true;
+/** The Settings row's update-progress listener, so ?update=1 can drive the download label. */
+let updateProg: ((p: UpdateProgress) => void) | null = null;
 let dlRunning = false;
 let dlCancel = false;
 let dlFailOnce = params.get("dlfail") === "1";
@@ -1195,10 +1196,21 @@ export const mockBackend: Backend = {
     await sleep(400);
     return { path, files: 1840, images: 1500, pdfs: 120, docs: 220, code: 0, bytes: 6.2 * 1024 ** 3, secs: 1260, lower_bound: false, capped: false, basis: "observed", rate: 1.5 };
   },
-  async updatesGet(): Promise<UpdateState> { return { enabled: updatesOn, current: "0.2.18", latest: null, url: null, last_check: 0 }; },
-  async updatesSetEnabled(enabled): Promise<UpdateState> { updatesOn = enabled; return this.updatesGet(); },
-  async updatesCheckNow(): Promise<UpdateState> { await sleep(300); return this.updatesGet(); },
-  async updatesOpenPage() { console.info("[mock] open release page"); },
+  // ?update=1 offers a fake newer release so the whole check → offer → install path is visible in
+  // the browser mock (the desktop app is the only place that really installs).
+  async updatesCheck(): Promise<UpdateCheck> {
+    await sleep(400);
+    return params.get("update") === "1"
+      ? { current: "0.4.0", update: { version: "0.5.0", page: "https://github.com/ach-raf/winseek/releases", bytes: 9_400_000, installable: params.get("noinstaller") !== "1" } }
+      : { current: "0.4.0", update: null };
+  },
+  async updatesInstall(): Promise<void> {
+    const total = 9_400_000;
+    for (let i = 1; i <= 10; i++) { updateProg?.( { phase: "download", got: (total * i) / 10, total }); await sleep(220); }
+    updateProg?.({ phase: "verify", got: total, total });
+    await sleep(700);
+    throw new Error("only the desktop app can install an update");
+  },
   async autostartGet() { return autostart; },
   async autostartSet(on) { await sleep(30); autostart = on; return autostart; },
   async agentGetConfig(): Promise<AgentConfig> { await sleep(15); return { ...agentCfg }; },
@@ -1566,8 +1578,7 @@ export const mockBackend: Backend = {
   async dictRecentList() { return [...mockRecent]; },
   async dictWordOfDay() { return MOCK_WOD; },
   async onOpenStatus() { return () => {}; },
-  async onUpdateState() { return () => {}; },
-};
+  async onUpdateProgress(cb) { updateProg = cb; return () => { if (updateProg === cb) updateProg = null; }; },};
 
 // Verification hook (browser/dev only — the Tauri app never loads this module): counts the calls the
 // library round-trips make, so a Playwright round can assert that switching screens does not refetch
