@@ -8,7 +8,9 @@
      `tauri build` can never bundle a stale searchd) and the UI with Vite; then the app in release
      with the custom protocol (no dev server), and the per-machine NSIS installer whose hooks
      register the searchd service (app\src-tauri\installer-hooks.nsh).
-  The installer is unsigned (SmartScreen: "More info" -> "Run anyway"). There is no updater.
+  The installer is unsigned (SmartScreen: "More info" -> "Run anyway"). In-app updates run this
+  same setup exe (Settings > Check for updates): the app verifies the release's .sha256 first,
+  then starts it with /P /UPDATE /R and exits.
   Silent install for testing: <setup.exe> /S /R   (/R = launch the app afterwards as the user)
 .NOTES
   PowerShell 5.1 compatible. Run from any prompt (no elevation needed to build):

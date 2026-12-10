@@ -76,7 +76,7 @@ All terms must match (AND).
 - **Multi-select** with Ctrl+click; a running **total size** is shown.
 - **Open at a position**: PDFs at a page, media at a timestamp, code at a line, in your default handler when it supports that (VLC, mpv, MPC-HC, VS Code, Notepad++), otherwise the plain open.
 - **Toasts** for every action, with Undo where it applies.
-- **Update checker** (daily, optional) with a link to the release page.
+- **Update check** on request (Settings › Check for updates): it offers a newer release and, if you say so, downloads the installer, checks its SHA-256 and runs it. Nothing is checked or downloaded on its own.
 
 ---
 
@@ -199,7 +199,7 @@ Layouts are physical-key based, so they work on AZERTY and other keyboards.
 
 Search the settings with the **Find a setting** box.
 
-- **General**: open as (popup or full window), start with Windows, daily update check, version, Library options.
+- **General**: open as (popup or full window), start with Windows, check for updates (manual: read the release list, download and install a newer build), version, Library options.
 - **Appearance**: themes (built-in palettes), **custom theme editor** (a colour for every element, saved), accent colour, window transparency.
 - **Shortcuts**: popup, Library and clipboard hotkeys, recorded by pressing the keys; **pause hotkeys** from the tray, and automatically in full-screen games and presentations.
 - **Indexing**: folders, source-code indexing, skipped names.
@@ -260,7 +260,7 @@ Sort orders: name, size, date, type, path, each with `_asc` / `_desc`. `search`,
 
 ## 14. Privacy and safety
 
-- No account, no telemetry. The only network traffic is model downloads you start yourself (and the optional update check).
+- No account, no telemetry. The only network traffic is model downloads you start yourself (and the update check, which runs only when you ask it to).
 - File contents and models are never touched by the SYSTEM service.
 - Local model servers bind to 127.0.0.1 with a per-launch key.
 - MCP/CLI access is read-only and off until you enable it; the pipe is restricted to your user.

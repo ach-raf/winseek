@@ -50,6 +50,8 @@ Requires Windows 10 or 11 (x64). WebView2 is installed automatically if missing.
 
 The installer is not code-signed, so SmartScreen will warn you. Choose "More info", then "Run anyway", or build from source.
 
+To update, open **Settings › Check for updates**. winseek asks GitHub for the newest release; if there is one it says so and offers to download and run its installer (checked against the release's `.sha256`). Nothing is checked or downloaded on its own.
+
 Any GPU works. An NVIDIA card with CUDA 12.x indexes fastest. AMD and Intel use Vulkan, and everything else falls back to the CPU.
 
 ## How it works
