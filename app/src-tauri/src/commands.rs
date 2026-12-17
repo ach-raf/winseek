@@ -185,7 +185,7 @@ fn volume_label(root: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..n])
 }
 
-fn space_of(letter: char) -> Option<DriveSpace> {
+pub(crate) fn space_of(letter: char) -> Option<DriveSpace> {
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     if !letter.is_ascii_alphabetic() {

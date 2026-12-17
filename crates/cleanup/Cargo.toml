@@ -1,0 +1,12 @@
+[package]
+name = "winseek-cleanup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

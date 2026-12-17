@@ -11,6 +11,7 @@ members = [
     "crates/layout",
     "crates/dictnorm",
     "crates/dict",
+    "crates/cleanup",
     "tools/eval",
     "tools/dictpack",
     "searchd",

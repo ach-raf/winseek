@@ -22,6 +22,8 @@ winseek-layout = { path = "../../crates/layout" }
 winseek-folder = { path = "../../crates/folder" }
 # The dictionary engine: pack format, lookup, suggestions, source order (pure Rust)
 winseek-dict = { path = "../../crates/dict" }
+# Curated system-cache cleanup: allowlisted rules, scan/preview/permanent delete (pure Rust)
+winseek-cleanup = { path = "../../crates/cleanup" }
 sha2 = "0.11"
 # Daily update check (anonymous GET of the public releases list)
 ureq = "3"

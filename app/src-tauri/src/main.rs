@@ -3,6 +3,7 @@
 mod agent;
 mod autostart;
 mod changebus;
+mod cleanup;
 mod commands;
 mod dict;
 mod fsutil;
@@ -89,6 +90,10 @@ fn main() {
             commands::recent,
             commands::disk_usage,
             commands::disk_usage_detail,
+            cleanup::cleanup_scan,
+            cleanup::cleanup_preview,
+            cleanup::cleanup_delete,
+            cleanup::cleanup_run_system,
             commands::open_path,
             shell::deeplink::open_at_position,
             commands::open_terminal,
