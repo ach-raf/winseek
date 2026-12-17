@@ -23,7 +23,7 @@ Status: early development, version 0.2.x. The name index, live updates, and imag
 </tr>
 <tr>
 <td><img src="screenshots/collections.png" alt="Collections: saved descriptions that keep themselves filled"><br><b>Collections.</b> Describe what you want ("a photo of a paper receipt") and winseek keeps the collection filled.</td>
-<td><img src="screenshots/cleanup.png" alt="Clean up: duplicates, large untouched files and old screenshots"><br><b>Clean up.</b> Duplicates, big files you never open and old screenshots, with a Disk space view per drive. Nothing is deleted until you say so.</td>
+<td><img src="screenshots/cleanup.png" alt="Clean up: duplicates, large untouched files and old screenshots"><br><b>Clean up.</b> Duplicates, big files you never open and old screenshots, plus an allowlisted cache/system cleanup view (with copyable commands) and a Disk space view per drive. Nothing is deleted until you say so.</td>
 </tr>
 <tr>
 <td colspan="2"><img src="screenshots/settings.png" alt="Settings: search by meaning, model downloads and live indexing progress"><br><b>Settings.</b> Model downloads, indexing progress and every option in one searchable place.</td>

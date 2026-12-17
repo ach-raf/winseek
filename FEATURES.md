@@ -166,13 +166,14 @@ WizTree-style, reachable from the sidebar drive card or Clean up.
 
 ## 9. Clean-up
 
-Two tabs: **Suggestions** and **Disk space**. "Nothing is deleted until you say so."
+Three tabs: **Suggestions**, **Caches & system** and **Disk space**. "Nothing is deleted until you say so."
 
 - **Suggestions** summarises what you can free (total, duplicate size, large files you don't open) with three lists:
   - **Duplicates** (keeps the original), with **Review groups** and **Find similar photos** (a background near-duplicate scan).
   - **Large and untouched** files, biggest first, with **See all**.
   - **Old screenshots** older than six months.
 - Check rows with Space, Enter to review, Delete to recycle; everything goes to the Recycle Bin (with Undo).
+- **Caches & system** is a fixed, allowlisted cleanup catalog with two comfort levels — **Let winseek clean** (review, exact file preview, explicit confirmation, permanent deletion, verified report) and **Show me commands** (exact copyable PowerShell/tool commands for this PC; nothing runs). Categories are grouped as **Safe to clean** (shader caches, pip/npm/Yarn/pnpm caches, Temp files older than 7 days, the winseek verification copy), **Re-downloadable** (Hugging Face / LM Studio models, Gradle, Maven, Cargo, NuGet, Playwright browsers, Android emulator images, YuE2 Studio data, `.cache` tool caches) and **Windows system cleanup** (opens Disk Cleanup or runs DISM component cleanup elevated). Files in use are skipped and named; the system drive's free-space change is measured before/after; every run is logged to `%LOCALAPPDATA%\winseek\cleanup-log.jsonl`. Deletion here is permanent (not the Recycle Bin) and only happens after the confirmation screen; there is no automatic or scheduled cleaning, and own files (Documents, Desktop, Pictures, Downloads) are never touched here.
 
 ---
 
