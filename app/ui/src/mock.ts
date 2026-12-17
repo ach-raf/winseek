@@ -5,7 +5,7 @@ import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
 const EXTS: [string, number][] = [["jpg",1],["png",1],["heic",1],["pdf",2],["docx",2],["xlsx",2],["txt",2],["md",2],["pptx",2],["mp4",3],["mkv",3],["mp3",4],["flac",4],["wav",4],["zip",0],["exe",0],["rs",0],["py",0],["json",0],["log",0]];
@@ -822,6 +822,63 @@ const mockVocab = ["serendipity", "cheval"];
 const mockRecent = ["bank", "chevaux"];
 const MOCK_WOD = "serendipity";
 
+const GB = 1024 ** 3;
+const cleanupDefs: CleanupRule[] = [
+  {
+    id: "nvidia-dxcache", title: "NVIDIA DirectX shader cache", tier: "safe", kind: "cache",
+    summary: "Compiled shaders NVIDIA keeps for your games and apps", impact: "Games rebuild their shaders on next launch; the first launch after cleaning may be slower.",
+    why: "Only the cache folders listed below are touched.", docs: "https://support.microsoft.com/en-us/windows/experience/storage-filemanagement/manage-drive-space-with-storage-sense",
+    roots: ["C:\\Users\\User\\AppData\\Local\\NVIDIA\\DXCache"], size: 22.6 * GB, count: 4146, available: true, needs_admin: false, action: null,
+    commands: [
+      { label: "Preview (PowerShell, deletes nothing)", text: "Get-ChildItem -LiteralPath 'C:\\Users\\User\\AppData\\Local\\NVIDIA\\DXCache' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -WhatIf" },
+      { label: "Delete the folders' contents (PowerShell)", text: "Get-ChildItem -LiteralPath 'C:\\Users\\User\\AppData\\Local\\NVIDIA\\DXCache' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue" },
+    ],
+  },
+  {
+    id: "pip-cache", title: "pip cache", tier: "safe", kind: "cache",
+    summary: "Downloaded Python wheels and HTTP metadata", impact: "pip downloads packages again next time you install or build something.",
+    why: "Only the cache folders listed below are touched.", docs: "https://pip.pypa.io/en/stable/cli/pip_cache/",
+    roots: ["C:\\Users\\User\\AppData\\Local\\pip\\Cache"], size: 13.4 * GB, count: 12580, available: true, needs_admin: false, action: null,
+    commands: [
+      { label: "See cache size", text: "py -m pip cache info" },
+      { label: "Clear the pip cache", text: "py -m pip cache purge" },
+    ],
+  },
+  {
+    id: "lm-studio", title: "LM Studio models", tier: "rebuildable", kind: "cache",
+    summary: "Local LLM models LM Studio downloaded", impact: "LM Studio must download the models again before you can chat with them.",
+    why: "Only the cache folders listed below are touched.", docs: "https://lmstudio.ai/docs",
+    roots: ["C:\\Users\\User\\.cache\\lm-studio"], size: 25.3 * GB, count: 38, available: true, needs_admin: false, action: null,
+    commands: [{ label: "Delete the folders' contents (PowerShell)", text: "Get-ChildItem -LiteralPath 'C:\\Users\\User\\.cache\\lm-studio' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force" }],
+  },
+  {
+    id: "hf-cache", title: "Hugging Face models", tier: "rebuildable", kind: "cache",
+    summary: "Models, datasets and spaces downloaded through Hugging Face", impact: "Hugging Face downloads them again the next time a model is needed.",
+    why: "Only the cache folders listed below are touched.", docs: "https://huggingface.co/docs/huggingface_hub/guides/manage-cache",
+    roots: ["C:\\Users\\User\\.cache\\huggingface\\hub"], size: 16.7 * GB, count: 912, available: true, needs_admin: false, action: null,
+    commands: [{ label: "List cached models", text: "hf cache ls" }, { label: "Preview cleanup (deletes nothing)", text: "hf cache prune --dry-run" }],
+  },
+  {
+    id: "windows-cleanmgr", title: "Windows Disk Cleanup (system files)", tier: "system", kind: "cleanmgr",
+    summary: "Microsoft's own tool for Windows Update cleanup, previous installations, Delivery Optimization and more.",
+    impact: "Opens Windows Disk Cleanup as administrator. You pick the categories inside it; cleaning there is permanent.",
+    why: "Winseek only opens Microsoft's tool (cleanmgr.exe); Windows shows and deletes the files, never winseek.",
+    docs: "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/cleanmgr",
+    roots: [], size: 0, count: 0, available: true, needs_admin: true, action: "cleanmgr.exe /d C:",
+    commands: [{ label: "Choose categories and save a preset (opens a window)", text: "cleanmgr /sageset:1" }, { label: "Run the saved preset", text: "cleanmgr /sagerun:1" }],
+  },
+  {
+    id: "winsxs-dism", title: "Windows component store (WinSxS)", tier: "system", kind: "dism",
+    summary: "Removes superseded Windows update components that Microsoft's DISM tool marks safe to clean.",
+    impact: "Runs DISM as administrator. Already-installed updates cannot be uninstalled afterwards. Never delete WinSxS files by hand.",
+    why: "Winseek only runs Microsoft's DISM cleanup command; it never deletes anything inside Windows\\WinSxS itself.",
+    docs: "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder?view=windows-11",
+    roots: [], size: 0, count: 0, available: true, needs_admin: true, action: "Dism.exe /Online /Cleanup-Image /StartComponentCleanup",
+    commands: [{ label: "Analyze the component store (admin terminal)", text: "Dism.exe /Online /Cleanup-Image /AnalyzeComponentStore" }],
+  },
+];
+const cleanupSizes: Record<string, number> = Object.fromEntries(cleanupDefs.map((r) => [r.id, r.size]));
+
 export const mockBackend: Backend = {
   async kindCounts(query, kinds) {
     return Promise.all(
@@ -1427,6 +1484,45 @@ export const mockBackend: Backend = {
   async diskUsageDetail(path, topFiles) {
     await sleep(120);
     return mockUsageDetail(path, topFiles);
+  },
+  async cleanupScan() {
+    await sleep(200);
+    const rules: CleanupRule[] = cleanupDefs.map((r) => ({ ...r, size: cleanupSizes[r.id] ?? r.size, available: r.kind !== "cache" || (cleanupSizes[r.id] ?? r.size) > 0 }));
+    const sum = (tier: CleanupRule["tier"]) => rules.filter((r) => r.tier === tier && r.kind === "cache").reduce((a, r) => a + r.size, 0);
+    return { rules, total_safe: sum("safe"), total_rebuildable: sum("rebuildable"), scanned_ms: 200 };
+  },
+  async cleanupPreview(ruleId): Promise<CleanupPreview> {
+    await sleep(90);
+    const r = cleanupDefs.find((x) => x.id === ruleId);
+    if (!r) return { rule_id: ruleId, entries: [], total: 0, count: 0, truncated: false };
+    const root = r.roots[0] ?? "C:\\";
+    const total = cleanupSizes[ruleId] ?? r.size;
+    const parts = [0.42, 0.23, 0.16, 0.09, 0.06, 0.04];
+    const entries = total === 0 ? [] : parts.map((p, i) => ({
+      path: `${root}\\${i === 0 ? "data" : `item-${i}`}${i % 2 === 0 ? ".bin" : ""}`,
+      size: i === parts.length - 1 ? total - parts.slice(0, i).reduce((a, x) => a + Math.round(total * x), 0) : Math.round(total * p),
+      is_dir: i % 2 === 1, files: i % 2 === 1 ? 120 + i * 37 : 1, modified: Date.now() - (i + 3) * 86_400_000,
+    }));
+    return { rule_id: ruleId, entries, total, count: r.count, truncated: total > 0 };
+  },
+  async cleanupDelete(ruleIds): Promise<CleanupRun> {
+    await sleep(400);
+    const results = ruleIds.flatMap((id) => {
+      const r = cleanupDefs.find((x) => x.id === id);
+      if (!r) return [];
+      const freed = cleanupSizes[id] ?? 0;
+      cleanupSizes[id] = 0;
+      return [{ rule_id: id, title: r.title, freed, deleted: r.count, skipped: 0, errors: 0, skipped_samples: [], error_samples: [] }];
+    });
+    const freed = results.reduce((a, x) => a + x.freed, 0);
+    return { results, freed, disk_free_before: 85 * 1024 ** 3, disk_free_after: 85 * 1024 ** 3 + freed, verified_freed: freed, elapsed_ms: 400 };
+  },
+  async cleanupRunSystem(ruleId): Promise<{ ok: boolean; message: string }> {
+    await sleep(150);
+    const r = cleanupDefs.find((x) => x.id === ruleId);
+    return r?.kind === "cache"
+      ? { ok: false, message: `Unknown system cleanup action: ${ruleId}` }
+      : { ok: true, message: `[mock] Would run: ${r?.action ?? ruleId}` };
   },
   async libraryDims(paths) { return paths.map((p) => { const f = libByPath.get(p); return f && f.w ? [f.w, f.h] as [number, number] : null; }); },
   async dictLookup(word): Promise<DictResult> {

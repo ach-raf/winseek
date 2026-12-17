@@ -660,6 +660,65 @@ export interface Catalog {
 /** A pack download in flight: `got` of `total` bytes for `lang` (Settings shows the percent). */
 export interface DictProgress { lang: string; got: number; total: number }
 
+// ---- Clean up: system caches (fixed allowlisted catalog; permanent deletion after confirmation) ----
+export type CleanupTier = "safe" | "rebuildable" | "system";
+export interface CleanupCommand { label: string; text: string }
+export interface CleanupRule {
+  id: string;
+  title: string;
+  tier: CleanupTier;
+  /** `cache` = permanent delete of the allowlisted roots; `cleanmgr` / `dism` = elevated Windows tools. */
+  kind: "cache" | "cleanmgr" | "dism";
+  summary: string;
+  /** What happens if it is deleted (re-download, slower first launch, permanent). */
+  impact: string;
+  /** What winseek is allowed to touch for this rule. */
+  why: string;
+  docs: string;
+  /** Resolved existing allowlisted roots on this machine (empty for system rules). */
+  roots: string[];
+  size: number;
+  count: number;
+  available: boolean;
+  commands: CleanupCommand[];
+  needs_admin: boolean;
+  /** Exact elevated command (system rules only). */
+  action: string | null;
+}
+export interface CleanupReport {
+  rules: CleanupRule[];
+  total_safe: number;
+  total_rebuildable: number;
+  scanned_ms: number;
+}
+export interface CleanupPreviewEntry { path: string; size: number; is_dir: boolean; files: number; modified: number | null }
+export interface CleanupPreview {
+  rule_id: string;
+  entries: CleanupPreviewEntry[];
+  total: number;
+  count: number;
+  truncated: boolean;
+}
+export interface CleanupRuleResult {
+  rule_id: string;
+  title: string;
+  freed: number;
+  deleted: number;
+  skipped: number;
+  errors: number;
+  skipped_samples: string[];
+  error_samples: string[];
+}
+export interface CleanupRun {
+  results: CleanupRuleResult[];
+  freed: number;
+  disk_free_before: number | null;
+  disk_free_after: number | null;
+  verified_freed: number | null;
+  elapsed_ms: number;
+}
+export interface SystemRunResult { ok: boolean; message: string }
+
 export interface Backend {
   /** `exclude`: full paths taken out of the stream before `offset` / `limit` and `total` apply (the picture
    *  grid lists its meaning matches first and pages the name matches without them, by exact offset). */
@@ -855,6 +914,14 @@ export interface Backend {
   diskUsage(path: string, limit?: number): Promise<DiskUsage>;
   /** File types and biggest files under a folder (walks the subtree: ask only when shown). */
   diskUsageDetail(path: string, topFiles?: number): Promise<UsageDetail>;
+  /** Measure every system-cache cleanup rule on this machine (read-only). */
+  cleanupScan(): Promise<CleanupReport>;
+  /** Exact contents a cache rule would permanently delete right now (capped list for the UI). */
+  cleanupPreview(ruleId: string): Promise<CleanupPreview>;
+  /** Permanently delete the selected cache rules after the UI confirmed; files in use are skipped and reported. */
+  cleanupDelete(ruleIds: string[]): Promise<CleanupRun>;
+  /** Run an elevated Windows cleanup tool (cleanmgr / DISM) after the UI confirmed. */
+  cleanupRunSystem(ruleId: string): Promise<SystemRunResult>;
   /** Pixel sizes read from the file headers (null: unknown format). */
   libraryDims(paths: string[]): Promise<([number, number] | null)[]>;
   /** The tray's "Status" item asks the popup to show the status page. */

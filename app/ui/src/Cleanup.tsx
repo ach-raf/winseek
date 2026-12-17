@@ -12,6 +12,7 @@ import { IChevL, ICheck } from "./icons";
 import { NameFilter } from "./NameFilter";
 import { KeyHints } from "./Hint";
 import { Space } from "./Space";
+import { SystemCleanup } from "./SystemCleanup";
 import { pruneGroups } from "./fsDelta";
 import { useFsDeltaListener } from "./useFsDelta";
 
@@ -50,7 +51,7 @@ export function Cleanup({ backend, images, hidden, actions, epoch, onError, driv
   /** This tab is the visible one (Library keep-alive): false mutes the window key handling. */
   active: boolean;
 }) {
-  const [mode, setMode] = useState<"tidy" | "space">(drive ? "space" : "tidy");
+  const [mode, setMode] = useState<"tidy" | "caches" | "space">(drive ? "space" : "tidy");
   useEffect(() => { if (drive) setMode("space"); }, [drive]);
   // Warm the name service's disk roll-up so "Disk space" opens instantly.
   useEffect(() => { backend.diskUsage("").catch(() => {}); }, [backend]);
@@ -99,6 +100,7 @@ export function Cleanup({ backend, images, hidden, actions, epoch, onError, driv
   const modeTabs = (
     <div className="dseg" role="tablist" aria-label="Clean up">
       <button role="tab" aria-selected={mode === "tidy"} className={mode === "tidy" ? "on" : ""} onClick={() => setMode("tidy")}>Suggestions</button>
+      <button role="tab" aria-selected={mode === "caches"} className={mode === "caches" ? "on" : ""} onClick={() => setMode("caches")}>Caches &amp; system</button>
       <button role="tab" aria-selected={mode === "space"} className={mode === "space" ? "on" : ""} onClick={() => setMode("space")}>Disk space</button>
     </div>
   );
@@ -141,11 +143,13 @@ export function Cleanup({ backend, images, hidden, actions, epoch, onError, driv
       {mode === "tidy" && (
         <div className="cl-modes">
           {modeTabs}
-          <span className="cl-sumtxt">Duplicates, big files and old screenshots</span>
+          <span className="cl-sumtxt">Duplicates, big files, old screenshots and system caches</span>
         </div>
       )}
       {mode === "space" ? (
         <Space backend={backend} hidden={hidden} actions={actions} epoch={epoch} lead={modeTabs} start={drive} />
+      ) : mode === "caches" ? (
+        <SystemCleanup backend={backend} lead={modeTabs} active={active} onError={onError} />
       ) : (
         <Home
           backend={backend} groups={vis} rows={rows} shots={shots} actions={actions}
