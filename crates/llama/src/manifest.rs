@@ -253,6 +253,11 @@ mod tests {
         assert_eq!(p.files[1].file_name(), "PaddleOCR-VL-1.8-GGUF-mmproj.gguf");
         assert_eq!(p.files[2].role, ModelRole::Layout);
         assert_eq!(p.files[2].file_name(), "PP-DocLayoutV4.onnx");
+        assert_eq!(
+            p.files[2].sha256,
+            "47e158c877ba082674a00463e01a52aa84917f3ba5a2c77731688c85eb4b6e75"
+        );
+        assert_eq!(p.files[2].size, 136_832_715);
         assert!(p.files.iter().all(|f| !is_unpinned(&f.sha256)));
         assert!(
             m.model("infinity-parser2-flash", ModelProfile::Default)
@@ -391,5 +396,25 @@ mod tests {
     fn unpinned_detection() {
         assert!(is_unpinned("TODO-pin-in-CI"));
         assert!(!is_unpinned(&"a".repeat(64)));
+    }
+
+    #[test]
+    fn model_urls_are_commit_pinned() {
+        // A moving `/resolve/main/` URL lets the upstream bytes change while the pinned sha256
+        // stays put, which breaks downloads for new users after an upstream update.
+        for entry in &Manifest::embedded().models {
+            for f in &entry.files {
+                for url in std::iter::once(&f.url).chain(&f.mirrors) {
+                    if let Some((_, tail)) = url.split_once("/resolve/") {
+                        let rev = tail.split('/').next().unwrap_or("");
+                        assert!(
+                            rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()),
+                            "{} must be pinned to a commit, got {url}",
+                            entry.id
+                        );
+                    }
+                }
+            }
+        }
     }
 }
