@@ -2,6 +2,7 @@
 
 mod agent;
 mod autostart;
+mod behavior;
 mod changebus;
 mod cleanup;
 mod commands;
@@ -113,10 +114,15 @@ fn main() {
             shell::open_external,
             popup::move_popup,
             popup::minimize_popup,
+            popup::toggle_maximize,
+            popup::dismiss_popup,
+            popup::close_popup,
             popup::open_popup,
             view::view_get,
             view::view_set_default,
             view::view_set_current,
+            behavior::behavior_get,
+            behavior::behavior_set,
             service::service_state,
             service::install_service,
             service::start_service,
@@ -191,16 +197,26 @@ fn main() {
             if win.label() == popup::LABEL {
                 match ev {
                     WindowEvent::Focused(false) => popup::on_blur(win.app_handle()),
-                    // Never destroy the pre-warmed window.
+                    // Win+Arrow / snap / maximize / drag-resize: follow the window's real state
+                    // (full layout when it leaves the compact box) and remember bounds.
+                    WindowEvent::Resized(_) => view::on_resized(win.app_handle()),
+                    WindowEvent::Moved(_) => view::on_moved(win.app_handle()),
+                    // Never destroy the pre-warmed window; close either hides to the tray or
+                    // quits, depending on the window behavior.
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        popup::hide(win.app_handle());
+                        popup::on_close_requested(win.app_handle());
                     }
                     _ => {}
                 }
             }
         })
         .setup(move |app| {
+            // Apply the saved window behavior (taskbar / always-on-top / snap styles) before
+            // the first show, including the tray-only start.
+            if let Some(w) = popup::window(app.handle()) {
+                behavior::apply_to_window(&w, &view::current_behavior());
+            }
             app.manage(tier1::init()); // also starts the battery / full-screen pause policy
             app.manage(dict::DictState::load());
             agent::server::spawn(app.handle().clone());

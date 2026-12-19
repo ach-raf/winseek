@@ -63,10 +63,31 @@ pub fn minimize_popup(w: WebviewWindow) {
     let _ = w.minimize();
 }
 
+/// UI command, invoked as `toggle_maximize`: the titlebar's Maximize/Restore button (and a
+/// double-click on the titlebar). The OS-driven layout switch in `view.rs` follows the window.
+#[tauri::command]
+pub fn toggle_maximize(w: WebviewWindow) {
+    let maximized = w.is_maximized().unwrap_or(false);
+    let result = if maximized {
+        w.unmaximize()
+    } else {
+        w.maximize()
+    };
+    if let Err(e) = result {
+        eprintln!(
+            "winseek: could not {} the window ({e})",
+            if maximized { "unmaximize" } else { "maximize" }
+        );
+    }
+}
+
 pub fn show(app: &AppHandle) {
     let Some(w) = window(app) else { return };
-    crate::view::begin_show(app, &w); // default view: size + placement
-    let _ = w.unminimize(); // minimized (the full window's minimize button): SW_SHOW alone would leave it hidden
+    let was_visible = w.is_visible().unwrap_or(false);
+    if !was_visible {
+        crate::view::begin_show(app, &w); // default view / remembered bounds: size + placement
+    }
+    let _ = w.unminimize(); // minimized (minimize button or Win+Down): SW_SHOW alone would leave it hidden
     SHOWN_AT_MS.store(now_ms(), Ordering::Relaxed);
     // Tell the UI first: the (already-running, hidden) page focuses its input while the OS is still
     // mapping the window, so the caret is live the moment the first frame appears.
@@ -81,6 +102,36 @@ pub fn hide(app: &AppHandle) {
     }
 }
 
+/// "Get out of the way" after opening/copying a result or pressing Escape at the top level:
+/// the Popup behavior hides, a Normal window stays open.
+pub fn dismiss(app: &AppHandle) {
+    if crate::view::current_behavior().stay_open {
+        return;
+    }
+    hide(app);
+}
+
+/// The close button / Alt+F4 / taskbar close: hide to the tray (Popup) or quit winseek (Normal).
+pub fn on_close_requested(app: &AppHandle) {
+    if crate::view::current_behavior().close_to_tray {
+        hide(app);
+    } else {
+        app.exit(0);
+    }
+}
+
+/// UI command, invoked as `dismiss_popup`: the frontend's post-action / root-Escape dismiss.
+#[tauri::command]
+pub fn dismiss_popup(app: AppHandle) {
+    dismiss(&app);
+}
+
+/// UI command, invoked as `close_popup`: the titlebar's close button (same rule as the OS close).
+#[tauri::command]
+pub fn close_popup(app: AppHandle) {
+    on_close_requested(&app);
+}
+
 /// UI command, invoked as `open_popup`: the library's back button returns to the popup
 /// (the library window then hides itself, mirroring how the popup hides on open_library).
 #[tauri::command]
@@ -89,10 +140,17 @@ pub fn open_popup(app: AppHandle) {
 }
 
 pub fn toggle(app: &AppHandle) {
-    match window(app).map(|w| w.is_visible().unwrap_or(false)) {
-        Some(true) => hide(app),
-        Some(false) => show(app),
-        None => {}
+    let Some(w) = window(app) else { return };
+    if !w.is_visible().unwrap_or(false) {
+        show(app);
+        return;
+    }
+    let focused = w.is_focused().unwrap_or(false);
+    if focused || crate::view::current_behavior().hide_on_blur {
+        hide(app);
+    } else {
+        // Normal window: the shortcut raises an unfocused window instead of hiding it.
+        show(app);
     }
 }
 
@@ -118,8 +176,12 @@ impl Drop for ModalGuard {
 }
 
 /// Focus loss hides the popup, except for the brief window right after showing
-/// (the OS may bounce focus while the window is being activated).
+/// (the OS may bounce focus while the window is being activated) and unless the behavior
+/// turned "hide when I click another app" off (Normal window).
 pub fn on_blur(app: &AppHandle) {
+    if !crate::view::current_behavior().hide_on_blur {
+        return;
+    }
     if MODAL.load(Ordering::Relaxed) {
         return;
     }
