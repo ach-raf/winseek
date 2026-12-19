@@ -316,14 +316,28 @@ function AppearanceBlock({ onError }: { onError: (e: unknown) => void }) {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
+  // The Theme row lists the built-ins, plus whichever custom theme is in use so its pill shows as
+  // selected. Saved custom themes live in their own shelf below instead of crowding this row.
+  const activeCustom = customs.find((c) => customThemeRef(c.id) === themeId) ?? null;
   return (
     <>
       <Grp title="Appearance">
-        <Row id="theme" title="Theme" desc="Light, dark, the loved palettes — and your own.">
-          <Seg value={themeId} options={[...THEMES, ...customs.map((c) => ({ id: customThemeRef(c.id), label: c.name }))]}
+        <Row id="theme" title="Theme" desc="Pick a built-in palette. Your own themes are below.">
+          <Seg value={themeId}
+               options={[...THEMES, ...(activeCustom ? [{ id: customThemeRef(activeCustom.id), label: activeCustom.name }] : [])]}
                onChange={change} label="Theme" className="multi" />
         </Row>
-        <AccentRow />
+        {activeCustom ? (
+          <Row id="accent" title="Accent colour"
+               desc={`Comes from “${activeCustom.name}”. Edit that theme below to change it.`}>
+            <div className="acc-swatches">
+              <span className="val" aria-label={`Theme accent ${activeCustom.accent}`}>{activeCustom.accent}</span>
+              <span className="acc-sw on" style={{ background: activeCustom.accent }} aria-hidden="true" />
+            </div>
+          </Row>
+        ) : (
+          <AccentRow />
+        )}
         <TransparencyRow />
       </Grp>
       <CustomThemesBlock customs={customs} activeId={themeId} onActivate={change}
