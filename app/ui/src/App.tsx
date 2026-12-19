@@ -21,6 +21,7 @@ import { KeyHints } from "./Hint";
 import { SemanticHint, pathKey, semAccepts, whyName } from "./Semantic";
 import { HitRow, Overview, LaunchPreview, launchVerb, type ItemHandlers } from "./Overview";
 import { baseName, buildHome, buildOverview, bumpMru, meaningOnly, DEFAULT_HOME_QUERIES, EXAMPLE_QUERIES, MRU_MAX, expandable, fmtMs, isGrid, matchPct, onDrive, ovKeyNear, ovMove, removeMru, restoreMru, scopeDrive, type Expand, type GridCols, type MruEntry, type OvItem } from "./overviewLogic";
+import { APP_ICON_COMPACT, APP_ICON_FULL } from "./gridLogic";
 import Library from "./Library";
 import { Sidebar, WindowControls, type Page } from "./Sidebar";
 import Dictionary from "./Dictionary";
@@ -540,7 +541,7 @@ export default function App({ backend }: { backend: Backend }) {
   );
   // Tile grids: the pictures grid is the shared exact-size grid (its column count is what fits — Overview
   // measures it). The home's most-used grid measures its own box inside Overview and reports back how many
-  // columns and tiles fit, so popup, full window, full screen and any window resize all share one layout.
+  // columns and tiles fit. Icons stay fixed (46 compact / 50 full): extra room buys more apps, never bigger tiles.
   const [picCols, setPicCols] = useState(4);
   const [appGrid, setAppGrid] = useState({ cols: 6, shown: MRU_MAX });
   const onAppsLayout = useCallback((cols: number, shown: number) => {
@@ -2367,7 +2368,7 @@ export default function App({ backend }: { backend: Backend }) {
               // "Empty" is a data verdict, never a fold one: a collapsed kind group still reports total > 0 and keeps its
               // reopenable heading, so folds can never produce the dead "No results" screen (folds persist in storage).
             ) : ov.nav.length > 0 || ov.sections.some((s) => s.total > 0) || isRecent ? (
-              <Overview onMore={moreTail} onGridCols={setPicCols} onAppsLayout={onAppsLayout} appsTotal={appsTotal} sections={ov.sections} sel={osel} renaming={renaming} query={parsed.text} backend={backend} expanded={!!expand} loading={sem.loading || picsBusy}
+              <Overview onMore={moreTail} onGridCols={setPicCols} onAppsLayout={onAppsLayout} appsTotal={appsTotal} appsIcon={full ? APP_ICON_FULL : APP_ICON_COMPACT} sections={ov.sections} sel={osel} renaming={renaming} query={parsed.text} backend={backend} expanded={!!expand} loading={sem.loading || picsBusy}
                         handlers={ovHandlers} onExpand={(id) => { if (id !== "top") setExpand(id as Expand); refocus(); }} onBack={() => { setExpand(null); refocus(); }} onToggleWeak={() => { setWeakOpen((o) => !o); refocus(); }} onToggleFold={(id) => { toggleKindFold(id.slice(2)); refocus(); }} scrollRef={ovRef} armed={armed} lead={qsug}
                         defOpen={defOpen} onDefToggle={() => setDefOpen((v) => !v)}
                         onDefWord={(w) => { histAt.current = -1; setQuery(/\s/.test(w) ? `define ${w}` : w); inputRef.current?.focus(); }}

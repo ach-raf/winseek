@@ -40,15 +40,17 @@ export function gridMetrics(innerWidth: number, maxCols = Infinity, fill = false
 }
 
 /* ---- most-used app grid ---- */
-/** Tile metrics of the home's app grid. The grid fills the measured home area: `cols` x `rows` cells and
- *  `shown` tiles (the top `count` apps, or the cells that fit when the area is too small for all of them). */
+/** Tile metrics of the home's app grid. Icons and labels stay ONE fixed size (compact 46 px, full 50 px):
+ *  more room never enlarges a tile; it only buys more columns/rows (and therefore more apps). */
 export interface AppsGridLayout {
   cols: number;
   rows: number;
+  /** The top `shown` apps fit: min(count, capacity of the measured box). */
   shown: number;
+  /** Column / row pitch in css px. Columns fill the width; rows keep the fixed capacity pitch. */
   cellW: number;
   cellH: number;
-  /** App icon plate in css px. */
+  /** App icon plate in css px (46 compact, 50 full — never scaled by screen size). */
   icon: number;
   /** Label font in css px. */
   font: number;
@@ -60,98 +62,66 @@ export interface AppsGridLayout {
   gap: number;
 }
 
-/** Readability floor: below this an app tile is dropped (fewer apps shown) rather than squeezed. */
-export const APP_MIN_ICON = 40;
-export const APP_MIN_CELL_W = 92;
-/** A huge monitor still reads as a launcher, not a wall of giant plates. */
-export const APP_MAX_ICON = 150;
-/** Preferred cell width / height; square-ish cells keep the icon and its two-line label balanced. */
-export const APP_IDEAL_ASPECT = 1.05;
-const APP_ASPECT_PENALTY = 20;
-/** A ragged last row costs more than a slightly less square cell: complete rows read as one tidy block. */
-const APP_WASTE_PENALTY = 64;
-const APP_LABEL_LINE = 1.25;
+/** Fixed icon sizes: the compact popup and the full layout keep the launcher's original plate size. */
+export const APP_ICON_COMPACT = 46;
+export const APP_ICON_FULL = 50;
+/** Fixed label + tile chrome: never derived from available space. */
+export const APP_FONT = 12;
+export const APP_LABEL_LINE = 1.25;
+export const APP_HALO = 6;
+export const APP_LABEL_GAP = 6;
+export const APP_GAP = 6;
+/** Narrowest cell that still lets a 12 px two-line label wrap cleanly; below this a column is dropped. */
+export const APP_MIN_CELL_W = 80;
 
-const appClamp = (lo: number, v: number, hi: number): number => Math.max(lo, Math.min(hi, v));
-
-/** Label font / halo / gap as a function of icon size. Mirrored by the custom properties in search.css. */
-export function appTileText(icon: number): { font: number; halo: number; labelGap: number } {
-  return {
-    font: appClamp(11, icon * 0.155, 16),
-    halo: appClamp(4, icon * 0.15, 18),
-    labelGap: appClamp(4, icon * 0.16, 14),
-  };
-}
-
-/** Height an icon needs in a cell: halo above + plate + gap + two label lines + 2 px breathing room. */
+/** Height one fixed tile needs: top halo + icon + gap to the label + two label lines. */
 export function appTileHeight(icon: number): number {
-  const t = appTileText(icon);
-  return icon + 2 * t.halo + t.labelGap + 2 * APP_LABEL_LINE * t.font + 2;
+  return APP_HALO + icon + Math.max(APP_LABEL_GAP, APP_HALO) + 2 * APP_FONT * APP_LABEL_LINE;
 }
 
-/** Largest icon (capped) whose tile — halo included — fits a cell. */
-function appMaxIcon(cellW: number, cellH: number): number {
-  if (cellW <= 0 || cellH <= 0) return 0;
-  let lo = 0, hi = APP_MAX_ICON;
-  for (let k = 0; k < 32; k++) {
-    const mid = (lo + hi) / 2;
-    const t = appTileText(mid);
-    if (mid + 2 * t.halo <= cellW && appTileHeight(mid) <= cellH) lo = mid;
-    else hi = mid;
-  }
-  return lo;
-}
-
-function makeAppsLayout(cols: number, rows: number, shown: number, cellW: number, cellH: number, icon: number, gap: number): AppsGridLayout {
-  const t = appTileText(icon);
-  return { cols, rows, shown, cellW, cellH, icon, font: t.font, halo: t.halo, labelGap: t.labelGap, gap };
+function makeAppsLayout(cols: number, rows: number, shown: number, cellW: number, cellH: number, icon: number): AppsGridLayout {
+  return { cols, rows, shown, cellW, cellH, icon, font: APP_FONT, halo: APP_HALO, labelGap: APP_LABEL_GAP, gap: APP_GAP };
 }
 
 /**
  * Layout for the home's app grid inside the measured content box `width` x `height`.
- * - First keep as many apps as the area can hold at a readable size (the top `shown` of `count`).
- * - Then pick the cols / rows split that gives the largest icons, with complete rows and square-ish
- *   cells breaking ties. The last partial row keeps the same cell size (no stretching, no overlap).
- * - Nothing is ever laid out past the box: the grid has no scroll of its own.
+ * - Columns and rows are capacity: as many fixed-size tiles fit side by side and top to bottom.
+ * - `shown` = min(count, capacity): more real estate shows more of the stored apps; it never scales a tile up.
+ * - Columns fill the available width; rows keep the fixed cell pitch, so a short list leaves clean space
+ *   below instead of spreading icons apart. The grid never overflows its box and has no scroll of its own.
+ * - `cols` is balanced so the visible apps make even rows (`ceil(shown / rows)`) where possible.
  */
-export function appsGridLayout(width: number, height: number, count: number): AppsGridLayout {
+export function appsGridLayout(width: number, height: number, count: number, icon: number = APP_ICON_COMPACT): AppsGridLayout {
   const n = Math.max(0, Math.floor(count));
-  const gap = appClamp(6, Math.round(Math.min(Math.max(0, width), Math.max(0, height)) * 0.012), 16);
-  if (n === 0) return makeAppsLayout(1, 1, 0, Math.max(0, width), Math.max(0, height), 46, gap);
-  // Before the first measurement: the old fixed-density fallback (six columns), but never hide apps yet.
+  const fixedIcon = Math.max(1, icon);
+  if (n === 0) return makeAppsLayout(1, 1, 0, Math.max(0, width), Math.max(0, height), fixedIcon);
+  // Before the first measurement: six-column fallback, but never hide apps yet.
   if (!(width > 0) || !(height > 0)) {
     const cols = 6;
-    return makeAppsLayout(cols, Math.ceil(n / cols), n, 0, 0, 46, 8);
+    return makeAppsLayout(cols, Math.ceil(n / cols), n, 0, 0, fixedIcon);
   }
-  const maxCols = Math.max(1, Math.min(16, Math.floor((width + gap) / (APP_MIN_CELL_W + gap))));
-  let best: AppsGridLayout | null = null;
-  let bestScore = -Infinity;
-  for (let cols = 1; cols <= maxCols; cols++) {
-    for (let rows = 1; rows <= Math.min(12, n); rows++) {
-      const capacity = cols * rows;
-      const shown = Math.min(n, capacity);
-      // A candidate either shows every app (rows = ceil(n / cols)) or is a completely filled block of
-      // the top `cols * rows` apps — never a full row followed by an accidental empty one.
-      if (rows !== Math.ceil(shown / cols)) continue;
-      const cellW = (width - (cols - 1) * gap) / cols;
-      const cellH = (height - (rows - 1) * gap) / rows;
-      if (cellW < APP_MIN_CELL_W) continue;
-      const icon = appMaxIcon(cellW, cellH);
-      if (icon < APP_MIN_ICON) continue;
-      const waste = 1 - shown / capacity;
-      const aspect = cellW / cellH;
-      const score = shown * 10_000 + icon - waste * APP_WASTE_PENALTY - Math.abs(Math.log(aspect / APP_IDEAL_ASPECT)) * APP_ASPECT_PENALTY;
-      if (score > bestScore) {
-        bestScore = score;
-        best = makeAppsLayout(cols, rows, shown, cellW, cellH, icon, gap);
-      }
-    }
+  const tileH = appTileHeight(fixedIcon);
+  const maxCols = Math.floor((width + APP_GAP) / (APP_MIN_CELL_W + APP_GAP));
+  const maxRows = Math.floor((height + APP_GAP) / (tileH + APP_GAP));
+  if (maxCols < 1 || maxRows < 1) {
+    // A viewport below one fixed tile: still draw one tile centred/clipped inside the box rather than overflow.
+    return makeAppsLayout(1, 1, 1, Math.max(1, width), Math.max(1, height), fixedIcon);
   }
-  if (best) return best;
-  // A viewport too small for even one readable tile: still fit something inside the box without overflowing.
-  const cellW = Math.max(1, width), cellH = Math.max(1, height);
-  const icon = Math.min(APP_MIN_ICON, appMaxIcon(cellW, cellH));
-  return makeAppsLayout(1, 1, 1, cellW, cellH, Math.max(1, icon), gap);
+  const capacity = maxCols * maxRows;
+  const shown = Math.min(n, capacity);
+  // Fewer apps than columns: one row. Otherwise keep the row count the capacity allows and balance the
+  // columns (e.g. 30 apps in 7 columns -> 6x5 complete rows instead of 7+7+7+7+2).
+  let cols = shown;
+  let rows = 1;
+  if (shown > maxCols) {
+    rows = Math.ceil(shown / maxCols);
+    cols = Math.ceil(shown / rows);
+  }
+  const cellW = (width - (cols - 1) * APP_GAP) / cols;
+  // Row pitch is the capacity pitch: filled rows look identical whether the list has 3 rows or 10, and the
+  // last possible row still ends inside the box (rows <= maxRows).
+  const cellH = (height - (maxRows - 1) * APP_GAP) / maxRows;
+  return makeAppsLayout(cols, rows, shown, cellW, cellH, fixedIcon);
 }
 
 export const rowOf = (i: number, cols: number): number => Math.floor(i / Math.max(1, cols));

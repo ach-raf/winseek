@@ -566,9 +566,9 @@ function sparsePictures(
 // ---- home: "Most used" apps + settings (a stored launch count); a drive-scoped home lists that drive's recent files ----
 
 export interface MruEntry { item: LaunchItem; n: number; t: number }
-/** Stored launch history. The home grid shows only the top N that fit its measured box (appsGridLayout),
- *  so a large screen can fill itself with more apps instead of stopping at a fixed 3-row cap. */
-export const MRU_MAX = 64;
+/** Stored launch history. The home grid shows only the top N that fit its measured box at the fixed tile
+ *  size (appsGridLayout), so more real estate shows more apps (up to this stored history) — never bigger icons. */
+export const MRU_MAX = 1024;
 
 /** Most launched first; ties: most recent first (the one order bump/restore must agree on). */
 const mruOrder = (a: MruEntry, b: MruEntry): number => b.n - a.n || b.t - a.t;
