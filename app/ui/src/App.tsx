@@ -13,6 +13,7 @@ import { FirstRun, type Summary } from "./FirstRun";
 import { Setup } from "./Setup";
 import { Settings } from "./Settings";
 import { isToggleKey, shellClass, toggleMode, type ViewMode } from "./viewMode";
+import type { BehaviorState } from "./windowBehavior";
 import { Preview, type PreviewApi } from "./Preview";
 import { LaunchMenu } from "./LaunchMenu";
 import { RowMenu } from "./RowMenu";
@@ -237,7 +238,12 @@ export default function App({ backend }: { backend: Backend }) {
   const [settingsSection, setSettingsSection] = useStoredSection();
   // Compact popup or full-window layout; the window itself is resized by the backend.
   const [viewMode, setViewMode] = useState<ViewMode>("compact");
-  const full = viewMode === "full";
+  // Both the full window and full screen use the full layout; compact is the popup.
+  const full = viewMode !== "compact";
+  // Popup vs Normal window behavior (titlebar controls, double-click maximize).
+  const [behavior, setBehavior] = useState<BehaviorState | null>(null);
+  const behaviorRef = useRef<BehaviorState | null>(null);
+  behaviorRef.current = behavior;
   // Full window: which page the sidebar shows (the compact popup is always "search").
   const [page, setPage] = useState<Page>("search");
   /** The one path for user-driven full-window page switches (clicks, Esc, tray items): outside the
@@ -861,12 +867,18 @@ export default function App({ backend }: { backend: Backend }) {
     backend.onViewChanged(setViewMode).then((u) => (dead ? u() : (off = u)));
     return () => { dead = true; off?.(); };
   }, [backend]);
-  useEffect(() => { document.documentElement.classList.toggle("view-full", viewMode === "full"); }, [viewMode]);
+  useEffect(() => {
+    let off: (() => void) | undefined, dead = false;
+    backend.behaviorGet().then((s) => { if (!dead) setBehavior(s); }).catch(() => {});
+    backend.onBehaviorChanged((s) => setBehavior(s)).then((u) => (dead ? u() : (off = u)));
+    return () => { dead = true; off?.(); };
+  }, [backend]);
+  useEffect(() => { document.documentElement.classList.toggle("view-full", viewMode !== "compact"); }, [viewMode]);
   // Settings survives a view flip: the popup's Settings panel and the full-window Settings
   // page are the same surface, so flipping translates between the two representations
   // (`settingsOpen` in the popup, the "settings" page in the full window).
   useEffect(() => {
-    if (viewMode === "full") {
+    if (viewMode !== "compact") {
       if (settingsOpen) { setSettingsOpen(false); setPage("settings"); }
     } else {
       setPage("search"); // the pages are a full-window thing
@@ -962,6 +974,7 @@ export default function App({ backend }: { backend: Backend }) {
   // background starts the native drag right away, like a titlebar; buttons and inputs keep their
   // own behavior.
   useEffect(() => {
+    let lastBarDown = 0;
     const onDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
       const t = e.target as HTMLElement | null;
@@ -974,6 +987,14 @@ export default function App({ backend }: { backend: Backend }) {
       // gaps) is never a titlebar press, even in the popup where it hangs inside .sbar.pop.
       if (t.closest("button, input, textarea, select, a, [role=tab], [role=button], .rename, .qchip, .dseg, .seg, .frow, .sg")) return;
       e.preventDefault(); // a titlebar press: no text selection, no focus change
+      // A double-click on the titlebar background maximizes / restores (when resizing is allowed).
+      const now = performance.now();
+      if (now - lastBarDown < 400 && behaviorRef.current?.behavior.resizable) {
+        lastBarDown = 0;
+        backend.toggleMaximize().catch(fail);
+        return;
+      }
+      lastBarDown = now;
       backend.movePopup().catch(fail);
     };
     window.addEventListener("mousedown", onDown);
@@ -981,15 +1002,15 @@ export default function App({ backend }: { backend: Backend }) {
   }, [backend, fail]);
 
   const refocus = useCallback(() => requestAnimationFrame(() => inputRef.current?.focus()), []);
-  const openLibrary = useCallback(() => { backend.openLibrary().then(() => backend.hide()).catch(fail); }, [backend, fail]);
+  const openLibrary = useCallback(() => { backend.openLibrary().then(() => backend.dismiss()).catch(fail); }, [backend, fail]);
   /** The card's "+N more sources": the full window's Dictionary page, already on that word. */
   const openDictFull = useCallback((word?: string) => {
     const w = (word ?? defn?.word ?? "").trim();
     if (w) setDictAsk((a) => ({ word: w, seq: (a?.seq ?? 0) + 1 }));
     setDictSeen(true);
     goPage("dictionary");
-    backend.viewSetCurrent("full").then(setViewMode).catch(fail);
-  }, [backend, defn, fail, goPage]);
+    if (viewMode === "compact") backend.viewSetCurrent("full").then(setViewMode).catch(fail);
+  }, [backend, defn, fail, goPage, viewMode]);
 
   /** Settings' "Open" on Saved words: the page as it was (it keeps its own word and history). */
   const openDictionary = useCallback(() => {
@@ -1083,12 +1104,12 @@ export default function App({ backend }: { backend: Backend }) {
       if (id === "cmd:winseek_settings") {
         void backend.launchRecord(id, q);
         openSettingsRef.current();
-        await backend.hide();
+        await backend.dismiss();
         return;
       }
       if (id === "cmd:winseek_library") { void backend.launchRecord(id, q); openLibrary(); return; }
       if (mode === "copy") { await backend.launchCopy(id); flash("Target copied"); return; }
-      if (mode === "reveal") { await backend.launchReveal(id); await backend.hide(); return; }
+      if (mode === "reveal") { await backend.launchReveal(id); await backend.dismiss(); return; }
       if (h.confirm && armed !== id) { armConfirm(id); return; } // second Enter confirms
       // A Most-used tile for a file-backed app the catalog no longer holds (moved / removed
       // since): open its path directly instead of failing on an unknown id.
@@ -1097,12 +1118,12 @@ export default function App({ backend }: { backend: Backend }) {
         void backend.launchRecord(id, q);
         if (h.item.kind === "app" || h.item.kind === "setting") setMru(bumpMru(mru, h.item, Date.now()));
         await backend.openPath(tp.path);
-        await backend.hide();
+        await backend.dismiss();
         return;
       }
       await backend.launchRun(id, q, mode === "admin");
       if (h.item.kind === "app" || h.item.kind === "setting" || (h.item.kind === "command" && !h.confirm)) setMru(bumpMru(mru, h.item, Date.now())); // "Most used" on home
-      await backend.hide();
+      await backend.dismiss();
     } catch (e) { fail(e); }
   }, [backend, parsed.text, armed, armConfirm, flash, fail, openLibrary, recordQuery, mru, setMru, launch]);
 
@@ -1137,18 +1158,18 @@ export default function App({ backend }: { backend: Backend }) {
         else if (ln && ln > 0) await backend.openAt(h.path, { line: ln });
         else await backend.openPath(h.path);
       } else await backend.revealPath(h.path);
-      await backend.hide();
+      await backend.dismiss();
     } catch (e) { fail(e); }
   }, [backend, flash, fail, recordQuery, launch, launchAct, mru, setMru, parsed.text]);
 
   const enter = (ctrl: boolean, shift: boolean) => {
     if (ovItem?.calc !== undefined) { // calculator result: Enter copies it
-      void backend.copyTextHtml(ovItem.calc).then(() => backend.hide()).catch(fail);
+      void backend.copyTextHtml(ovItem.calc).then(() => backend.dismiss()).catch(fail);
       return;
     }
     if (ovItem?.def) { // definition: Enter copies the entry (word, IPA, senses, translations)
       if (!dictHasHit(ovItem.def)) return; // a miss has nothing to copy
-      void backend.copyTextHtml(definitionText(ovItem.def)).then(() => backend.hide()).catch(fail);
+      void backend.copyTextHtml(definitionText(ovItem.def)).then(() => backend.dismiss()).catch(fail);
       return;
     }
     if (ovItem?.launch) { void launchAct(ovItem.launch, ctrl && shift ? "admin" : ctrl ? "reveal" : "open"); return; }
@@ -1364,7 +1385,7 @@ export default function App({ backend }: { backend: Backend }) {
       if (r === "rename") setRenaming(true);
       else if (r === "deleted") { removeRow(i); ownRemoved([h.path]); pushUndo({ kind: "recycle", paths: [h.path] }, "Moved to Recycle Bin"); }
       else if (r === "never_index") onSkipFolder(h.path);
-      else if (r === "invoked") { await backend.hide(); return; } // Open / Open with / Send to... moved on to another app
+      else if (r === "invoked") { await backend.dismiss(); return; } // Open / Open with / Send to... moved on to another app
     } catch (e) { fail(e); }
     refocus();
   }, [backend, removeRow, ownRemoved, pushUndo, onSkipFolder, fail, refocus]);
@@ -1420,7 +1441,7 @@ export default function App({ backend }: { backend: Backend }) {
   const openSemMenu = useCallback(async (path: string, x: number, y: number) => {
     try {
       const r = await backend.showContextMenu(path, x, y);
-      if (r === "invoked") { await backend.hide(); return; }
+      if (r === "invoked") { await backend.dismiss(); return; }
       if (r === "never_index") { onSkipFolder(path); return; }
       if (r === "deleted") { flash("Moved to Recycle Bin"); ownRemoved([path]); }
     } catch (e) { fail(e); }
@@ -1542,7 +1563,7 @@ export default function App({ backend }: { backend: Backend }) {
           const dir = current.is_dir || !current.path.includes("\\")
             ? current.path
             : current.path.slice(0, current.path.lastIndexOf("\\"));
-          if (matchesKey(e, "Ctrl+Shift+E")) void backend.openPath(dir).then(() => backend.hide()).catch(fail);
+          if (matchesKey(e, "Ctrl+Shift+E")) void backend.openPath(dir).then(() => backend.dismiss()).catch(fail);
           else void backend.openTerminal(dir).catch(fail);
         }
         return;
@@ -1619,7 +1640,7 @@ export default function App({ backend }: { backend: Backend }) {
           else if (launchMenu) setLaunchMenu(null);
           else if (pvOpen) { setQuickLook(false); navigated.current = false; }
           else if (expand && !setupOpenRef.current) setExpand(null);
-          else if (setupOpenRef.current) { setSetupOpen(false); setSettingsOpen(false); refocus(); } else void backend.hide();
+          else if (setupOpenRef.current) { setSetupOpen(false); setSettingsOpen(false); refocus(); } else void backend.dismiss();
           break;
         case "Backspace": {
           // Remove the last filter chip only at caret 0 with no selection (same path as the chip's ×).
@@ -1855,7 +1876,7 @@ export default function App({ backend }: { backend: Backend }) {
     },
     onOpen: (i) => {
       const it = ov.nav.at(i);
-      if (it?.calc !== undefined) { void backend.copyTextHtml(it.calc).then(() => backend.hide()).catch(fail); return; }
+      if (it?.calc !== undefined) { void backend.copyTextHtml(it.calc).then(() => backend.dismiss()).catch(fail); return; }
       // Launch rows never drag, so a stale drag flag must not swallow their click; one launch per id covers click + dblclick.
       if (it?.launch) { if (launchOnce(it.launch.item.id)) void launchAct(it.launch, "open"); return; }
       if (suppressClick.current) return;
@@ -2172,7 +2193,18 @@ export default function App({ backend }: { backend: Backend }) {
       </span>
     </>
   );
-  const winControls = <WindowControls onMin={() => void backend.minimize()} onRestore={flipView} onClose={() => void backend.hide()} />;
+  // Normal window: standard minimize / maximize / close trio (the OS window controls). Popup:
+  // minimize / back to popup / close; full screen has no maximize state, so Back to popup shows.
+  const normalBehavior = behavior?.preset === "normal";
+  const backToPopup = () => { void backend.viewSetCurrent("compact").then(setViewMode).catch(fail); };
+  const winControls = (
+    <WindowControls
+      onMin={() => void backend.minimize()}
+      onMax={normalBehavior && viewMode !== "fullscreen" ? () => void backend.toggleMaximize().catch(fail) : undefined}
+      onRestore={!normalBehavior || viewMode === "fullscreen" ? backToPopup : undefined}
+      onClose={() => void backend.closeWindow().catch(fail)}
+    />
+  );
 
   // ---- footer actions (compact popup) ----
   const selItem = overview ? ovItem : undefined;

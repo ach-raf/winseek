@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { DriveSpace, VolumeStatus } from "./types";
-import { IClean, IColl, IContract, IBook, IGear, ILogo, ISearch, ITime, IMin, ICls } from "./icons";
+import { IClean, IColl, IContract, IBook, IGear, ILogo, ISearch, ITime, IMin, IMax, ICls } from "./icons";
 import { formatSize } from "./format";
 
 export type Page = "search" | "dictionary" | "timeline" | "collections" | "cleanup" | "settings";
@@ -83,12 +83,16 @@ export function Sidebar({ page, onPage, status, counts, space, onDrive }: {
   );
 }
 
-/** v4 window controls of the full window (minimize / restore to popup / close = hide). */
-export function WindowControls({ onMin, onRestore, onClose }: { onMin?: () => void; onRestore: () => void; onClose: () => void }) {
+/** Window controls of the full layout: minimize, Maximize/Restore or Back to popup (whichever the
+ *  behavior shows), and Close (hide to tray or quit, depending on the Close-button setting). */
+export function WindowControls({ onMin, onMax, onRestore, onClose }: {
+  onMin?: () => void; onMax?: () => void; onRestore?: () => void; onClose: () => void;
+}) {
   return (
     <div className="wc">
       {onMin && <button title="Minimize" aria-label="Minimize" tabIndex={-1} onClick={onMin}><IMin /></button>}
-      <button title="Back to popup (F11)" aria-label="Back to popup" tabIndex={-1} onClick={onRestore}><IContract size={14} /></button>
+      {onMax && <button title="Maximize / restore" aria-label="Maximize or restore" tabIndex={-1} onClick={onMax}><IMax /></button>}
+      {onRestore && <button title="Back to popup" aria-label="Back to popup" tabIndex={-1} onClick={onRestore}><IContract size={14} /></button>}
       <button title="Close" aria-label="Close" tabIndex={-1} onClick={onClose}><ICls /></button>
     </div>
   );

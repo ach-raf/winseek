@@ -18,7 +18,7 @@ export const SECTION_LABELS: Record<SettingsSection, string> = {
 
 /** Words that live in each section, so "hotkey" finds Shortcuts and "gpu" finds Search by meaning. */
 export const SECTION_KEYWORDS: Record<SettingsSection, string> = {
-  general: "general startup open as popup full window full screen view f11 start with windows autostart tray updates check version release library photos clean up duplicates",
+  general: "general startup open as popup full window full screen fullscreen view f11 behavior behaviour normal window taskbar always on top hide blur click away snap win arrow resize resizable remember size position stay open close quit tray start with windows autostart updates check version release library photos clean up duplicates",
   appearance: "appearance theme light dark follow windows accent colour color transparency glass opacity custom palette create own save colors",
   shortcuts: "shortcuts hotkeys keyboard alt space global library clipboard",
   indexing: "indexing folders skipped ignored names gitignore source code index drives volumes",
@@ -50,8 +50,16 @@ export type SettingEntry = { id: string; section: SettingsSection; title: string
 /** Every row the "Find a setting" box can jump to. Titles must match what the row shows;
  *  keep entries in sidebar order so equal-ranked results read in page order. */
 export const SETTING_INDEX: SettingEntry[] = [
-  { id: "view", section: "general", title: "Open as", keywords: "popup full window default f11 compact view" },
   { id: "autostart", section: "general", title: "Start with Windows", keywords: "autostart startup tray sign in boot launch" },
+  { id: "behavior", section: "general", title: "Behavior", keywords: "window behavior popup normal window spotlight floating mode preset" },
+  { id: "view", section: "general", title: "Open as", keywords: "popup full window full screen fullscreen default f11 compact view" },
+  { id: "hide-on-blur", section: "general", title: "Hide when I click another app", keywords: "hide blur focus away click another app disappear" },
+  { id: "always-on-top", section: "general", title: "Always on top", keywords: "topmost always on top above other apps float" },
+  { id: "taskbar", section: "general", title: "Show in the taskbar", keywords: "taskbar button tray icon window" },
+  { id: "resizable", section: "general", title: "Resizable and snap with Win+Arrow", keywords: "resize resizable snap win arrow aero maximize restore size" },
+  { id: "remember-bounds", section: "general", title: "Remember size and position", keywords: "remember position size place bounds restore last window" },
+  { id: "stay-open", section: "general", title: "Stay open after opening a result", keywords: "stay open hide after open copy launch escape dismiss disappear" },
+  { id: "close-button", section: "general", title: "Close button", keywords: "close button quit exit hide tray alt f4" },
   { id: "updates", section: "general", title: "Check for updates", keywords: "update upgrade release check github new version installer download install" },
   { id: "version", section: "general", title: "Version", keywords: "about app number release" },
   { id: "library", section: "general", title: "Photos and clean up", keywords: "library photos open collections duplicates disk space" },

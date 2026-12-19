@@ -5,6 +5,7 @@ import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
+import { presetOf, type Behavior, type BehaviorState } from "./windowBehavior";
 import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
@@ -696,6 +697,17 @@ let agentPathUser = false; // the mock's fake user PATH
 let viewDefault: ViewMode = "compact";
 let viewCurrent: ViewMode = "compact";
 const viewListeners = new Set<(m: ViewMode) => void>();
+// Mirrors the presets in app/src-tauri/src/behavior.rs for the browser-preview backend.
+const behaviorPresets: BehaviorState["presets"] = {
+  popup: { hide_on_blur: true, always_on_top: true, taskbar: false, resizable: true, remember_bounds: false, close_to_tray: true, stay_open: false },
+  normal: { hide_on_blur: false, always_on_top: false, taskbar: true, resizable: true, remember_bounds: true, close_to_tray: false, stay_open: true },
+};
+let behaviorValue: Behavior = { ...behaviorPresets.popup };
+const behaviorListeners = new Set<(s: BehaviorState) => void>();
+const behaviorSnapshot = (): BehaviorState => {
+  const behavior = { ...behaviorValue };
+  return { behavior, preset: presetOf(behavior, behaviorPresets), presets: { popup: { ...behaviorPresets.popup }, normal: { ...behaviorPresets.normal } } };
+};
 let hotkeys: Hotkeys = { popup: "Alt+Space", library: null, clipboard: null, lookup: null };
 let agentLogRows: AgentLogEntry[] = [
   { ts_ms: Date.now() - 42_000, client: "claude-code", tool: "search_files", args: { query: "invoice", type: "docs", modified_after: "this_month" }, ok: true, count: 12, ms: 34 },
@@ -993,8 +1005,19 @@ export const mockBackend: Backend = {
   async viewSetDefault(mode): Promise<ViewState> { viewDefault = mode; return { default_view: viewDefault, current: viewCurrent }; },
   async viewSetCurrent(mode): Promise<ViewMode> { viewCurrent = mode; viewListeners.forEach((f) => f(mode)); return mode; },
   async onViewChanged(cb) { viewListeners.add(cb); return () => { viewListeners.delete(cb); }; },
+  async behaviorGet() { return behaviorSnapshot(); },
+  async behaviorSet(behavior): Promise<BehaviorState> {
+    behaviorValue = { ...behavior };
+    const snap = behaviorSnapshot();
+    behaviorListeners.forEach((f) => f(snap));
+    return snap;
+  },
+  async onBehaviorChanged(cb) { behaviorListeners.add(cb); return () => { behaviorListeners.delete(cb); }; },
   async movePopup() { console.info("[mock] window drag (no-op in browser)"); },
   async minimize() { console.info("[mock] minimize (no-op in browser)"); },
+  async toggleMaximize() { console.info("[mock] toggle maximize (no-op in browser)"); },
+  async dismiss() { console.info("[mock] dismiss"); },
+  async closeWindow() { console.info("[mock] close window"); },
   // ---- launcher ----
   async launchSearch(query, limit): Promise<LaunchHit[]> {
     await sleep(2);

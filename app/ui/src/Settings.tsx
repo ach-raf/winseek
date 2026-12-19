@@ -18,6 +18,7 @@ import { customThemeRef, loadCustomThemes, loadTheme, saveTheme, THEMES, type Cu
 import { applyThemeChoice } from "./themeChoice";
 import { CustomThemesBlock } from "./CustomThemes";
 import type { ViewMode } from "./viewMode";
+import { withField, type Behavior, type BehaviorField, type BehaviorPreset, type BehaviorState } from "./windowBehavior";
 import { Grp, Row, Seg, Switch, XIcon } from "./settingsUi";
 import { ConfirmButton, useConfirm } from "./Confirm";
 import { IBook, IChevL, ICmd, IContrast, IFolderStroke, IGear, IGrid, IKeyboard, IPulse, ISearch, ISparkle } from "./icons";
@@ -355,21 +356,82 @@ function Performance({ backend, onError }: { backend: Backend; onError: (e: unkn
   );
 }
 
-const VIEW_OPTIONS: { id: ViewMode; label: string }[] = [{ id: "compact", label: "Popup" }, { id: "full", label: "Full window" }];
+const VIEW_OPTIONS: { id: ViewMode; label: string }[] = [
+  { id: "compact", label: "Popup" },
+  { id: "full", label: "Full window" },
+  { id: "fullscreen", label: "Full screen" },
+];
+const PRESET_OPTIONS: { id: BehaviorPreset; label: string }[] = [
+  { id: "popup", label: "Popup" },
+  { id: "normal", label: "Normal window" },
+];
+const PRESET_DESC: Record<BehaviorPreset, string> = {
+  popup: "A floating Spotlight box: stays on top, has no taskbar button, and hides when you click another app. Win+Arrow can still snap or fill the screen — winseek then switches to the full layout.",
+  normal: "A regular Windows window: stays open when you click another app, gets a taskbar button, snaps with Win+Arrow and remembers its size and place.",
+};
 
-/** Which view the global hotkey opens: the compact popup or the full-window layout. */
-function DefaultViewRow({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
-  const [v, setV] = useState<ViewMode | null>(null);
-  useEffect(() => { backend.viewGet().then((s) => setV(s.default_view)).catch(onError); }, [backend, onError]);
-  const change = (m: ViewMode) => {
-    const before = v;
-    setV(m);
-    backend.viewSetDefault(m).then((s) => setV(s.default_view)).catch((e) => { setV(before); onError(e); });
+/** General › Window: the Popup vs Normal window preset, what the shortcut opens, and the
+ *  individual behavior switches underneath (changing any switch makes it a custom mix). */
+function WindowBehavior({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
+  const [st, setSt] = useState<BehaviorState | null>(null);
+  const [defView, setDefView] = useState<ViewMode | null>(null);
+  useEffect(() => {
+    let off: (() => void) | undefined, dead = false;
+    backend.behaviorGet().then((s) => { if (!dead) setSt(s); }).catch(onError);
+    backend.onBehaviorChanged((s) => setSt(s)).then((u) => (dead ? u() : (off = u)));
+    backend.viewGet().then((s) => { if (!dead) setDefView(s.default_view); }).catch(onError);
+    return () => { dead = true; off?.(); };
+  }, [backend, onError]);
+  const b = st?.behavior;
+  const save = (next: Behavior) => {
+    const before = st;
+    if (st) setSt({ ...st, behavior: next, preset: null });
+    backend.behaviorSet(next).then(setSt).catch((e) => { setSt(before); onError(e); });
   };
+  const pick = (preset: BehaviorPreset) => {
+    if (!st) return;
+    save({ ...st.presets[preset] });
+  };
+  const toggle = (field: BehaviorField) => (v: boolean) => {
+    if (b) save(withField(b, field, v));
+  };
+  const pickDefault = (m: ViewMode) => {
+    const before = defView;
+    setDefView(m);
+    backend.viewSetDefault(m).then((s) => setDefView(s.default_view)).catch((e) => { setDefView(before); onError(e); });
+  };
+  const closeToTray = b?.close_to_tray ?? true;
   return (
-    <Row id="view" title="Open as" desc="What the shortcut opens. F11 switches between the two at any time.">
-      <Seg value={v ?? "compact"} options={VIEW_OPTIONS} onChange={change} disabled={v === null} label="Default view" />
-    </Row>
+    <>
+      <Row id="behavior" title="Behavior" desc={st?.preset ? PRESET_DESC[st.preset] : "A custom mix of the switches below."}>
+        <Seg value={st?.preset ?? null} options={PRESET_OPTIONS} onChange={pick} disabled={!st} label="Window behavior" />
+      </Row>
+      <Row id="view" title="Open as" desc="What the shortcut opens. F11 cycles Popup → Full window → Full screen.">
+        <Seg value={defView} options={VIEW_OPTIONS} onChange={pickDefault} disabled={defView === null} label="Default view" />
+      </Row>
+      <Row id="hide-on-blur" title="Hide when I click another app" desc="When off, the window stays open while you work in other apps.">
+        <Switch checked={b?.hide_on_blur ?? true} disabled={!b} onChange={toggle("hide_on_blur")} label="Hide when I click another app" />
+      </Row>
+      <Row id="always-on-top" title="Always on top" desc="Keep the window above other apps.">
+        <Switch checked={b?.always_on_top ?? true} disabled={!b} onChange={toggle("always_on_top")} label="Always on top" />
+      </Row>
+      <Row id="taskbar" title="Show in the taskbar" desc="Give winseek a taskbar button.">
+        <Switch checked={b?.taskbar ?? false} disabled={!b} onChange={toggle("taskbar")} label="Show in the taskbar" />
+      </Row>
+      <Row id="resizable" title="Resizable and snap with Win+Arrow" desc="Let Windows resize and snap the window (Win+← → ↑ ↓). Off fixes its size.">
+        <Switch checked={b?.resizable ?? true} disabled={!b} onChange={toggle("resizable")} label="Resizable and snap with Win+Arrow" />
+      </Row>
+      <Row id="remember-bounds" title="Remember size and position" desc="Reopen the window where you left it instead of centring it.">
+        <Switch checked={b?.remember_bounds ?? false} disabled={!b} onChange={toggle("remember_bounds")} label="Remember size and position" />
+      </Row>
+      <Row id="stay-open" title="Stay open after opening a result" desc="When off, winseek hides after you open, reveal or copy a result, and on Escape at the top level.">
+        <Switch checked={b?.stay_open ?? false} disabled={!b} onChange={toggle("stay_open")} label="Stay open after opening a result" />
+      </Row>
+      <Row id="close-button" title="Close button" desc="What the titlebar close button and Alt+F4 do.">
+        <Seg value={b ? (closeToTray ? "hide" : "quit") : null} options={[{ id: "hide", label: "Hide to tray" }, { id: "quit", label: "Quit winseek" }]}
+             onChange={(v) => { if (b) save(withField(b, "close_to_tray", v === "hide")); }} disabled={!b} label="Close button" />
+      </Row>
+    </>
   );
 }
 
@@ -1333,8 +1395,10 @@ export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExc
           {section === "general" && (
             <>
               <Grp title="Startup">
-                <DefaultViewRow backend={backend} onError={onError} />
                 <AutostartRow backend={backend} onError={onError} />
+              </Grp>
+              <Grp title="Window" note="Applies right away — no restart needed.">
+                <WindowBehavior backend={backend} onError={onError} />
               </Grp>
               <Grp title="Updates">
                 <UpdatesRow backend={backend} onError={onError} />

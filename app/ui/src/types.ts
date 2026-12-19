@@ -753,6 +753,12 @@ export interface Backend {
   movePopup(): Promise<void>;
   /** Minimize the full window (its title bar button). */
   minimize(): Promise<void>;
+  /** Maximize or restore the window (titlebar button / double-click). */
+  toggleMaximize(): Promise<void>;
+  /** Post-action / root-Escape dismiss: hides a Popup, keeps a Normal window open. */
+  dismiss(): Promise<void>;
+  /** The titlebar close button: follows the Close button behavior (hide to tray or quit). */
+  closeWindow(): Promise<void>;
   /** Shell icon/thumbnail URL, or null when unavailable (mock) -> SVG glyph. */
   iconUrl(path: string, isDir: boolean, thumb: boolean, size?: number): string | null;
   /** Picture streaming for the tile grids (thumbStream.ts): opens this window's stream, returns its generation.
@@ -941,13 +947,18 @@ export interface Backend {
   agentPathStatus(): Promise<AgentPathState>;
   /** Adds/removes the install directory to/from the user PATH (machine PATH is the installer's). */
   agentPathSet(enabled: boolean): Promise<AgentPathState>;
-  // ---- view mode (compact popup / full screen) ----
+  // ---- view mode (compact popup / full window / full screen) ----
   viewGet(): Promise<import("./viewMode").ViewState>;
   /** Saves what the hotkey opens next time. */
   viewSetDefault(mode: import("./viewMode").ViewMode): Promise<import("./viewMode").ViewState>;
   /** Switches the window now (resize + reposition) without changing the saved default. */
   viewSetCurrent(mode: import("./viewMode").ViewMode): Promise<import("./viewMode").ViewMode>;
   onViewChanged(cb: (m: import("./viewMode").ViewMode) => void): Promise<() => void>;
+  // ---- window behavior (Popup vs Normal window + individual switches) ----
+  behaviorGet(): Promise<import("./windowBehavior").BehaviorState>;
+  /** Saves the switches and applies them to the live window now. */
+  behaviorSet(b: import("./windowBehavior").Behavior): Promise<import("./windowBehavior").BehaviorState>;
+  onBehaviorChanged(cb: (s: import("./windowBehavior").BehaviorState) => void): Promise<() => void>;
   // ---- global hotkeys (rebindable) ----
   hotkeysGet(): Promise<Hotkeys>;
   /** Registers the new combination (or unbinds with null); rejects with a user-facing message

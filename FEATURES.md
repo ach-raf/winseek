@@ -65,7 +65,8 @@ All terms must match (AND).
 
 ## 2. Results & actions
 
-- **Two windows, one app:** a compact popup (global hotkey, default Alt+Space) and a full window with sidebar. Switch with the expand/contract button; set which one opens by default.
+- **Two windows, one app:** a compact popup (global hotkey, default Alt+Space) and a full window with sidebar. Switch with the expand/contract button; set which one opens by default. **Open as** also offers true **Full screen** (F11 cycles Popup → Full window → Full screen).
+- **Window behavior** (Settings › General › Window): **Popup** (Spotlight: hides when you click away, stays on top, no taskbar button) or **Normal window** (stays open, taskbar button, resizable, remembers size and place), plus individual switches (hide when I click another app, always on top, show in taskbar, resizable & snap with Win+Arrow, remember size and position, stay open after opening a result, close button hide/quit). Win+Left/Right/Up on the popup snaps or fills the screen and switches to the full layout; Win+Down restores the compact popup.
 - **Result layouts:** list, grid, gallery; rows show type icon or thumbnail, path breadcrumb, size, date.
 - **Top result card** with a large icon and a preview of the path, and a **"Most used"** app tile.
 - **Open** (Enter), **Show in folder** (Ctrl+Enter), **Run as admin** for apps (Ctrl+Shift+Enter), **Properties** (Alt+Enter), **Open terminal in folder** (Ctrl+Shift+T), **Open folder without selecting** (Ctrl+Shift+E).
@@ -200,7 +201,7 @@ Layouts are physical-key based, so they work on AZERTY and other keyboards.
 
 Search the settings with the **Find a setting** box.
 
-- **General**: open as (popup or full window), start with Windows, check for updates (manual: read the release list, download and install a newer build), version, Library options.
+- **General**: Window group (Behavior: popup or normal window; open as popup / full window / full screen; hide when clicking another app, always on top, show in the taskbar, resizable and snap with Win+Arrow, remember size and position, stay open after opening a result, close button hide to tray or quit), start with Windows, check for updates (manual: read the release list, download and install a newer build), version, Library options.
 - **Appearance**: themes (built-in palettes), **custom theme editor** (a colour for every element, saved), accent colour, window transparency.
 - **Shortcuts**: popup, Library and clipboard hotkeys, recorded by pressing the keys; **pause hotkeys** from the tray, and automatically in full-screen games and presentations.
 - **Indexing**: folders, source-code indexing, skipped names.

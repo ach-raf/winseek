@@ -1,4 +1,5 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
+import type { Behavior, BehaviorState } from "./windowBehavior";
 import type { Backend, Catalog, CleanupPreview, CleanupReport, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 interface TauriGlobal {
@@ -130,6 +131,12 @@ function tauriBackend(t: TauriGlobal): Backend {
     viewSetDefault: (mode) => inv<ViewState>("view_set_default", { mode }),
     viewSetCurrent: (mode) => inv<ViewMode>("view_set_current", { mode }),
     onViewChanged: (cb) => t.event.listen<ViewMode>("view-changed", (e) => cb(parseMode(e.payload))),
+    behaviorGet: () => inv<BehaviorState>("behavior_get"),
+    behaviorSet: (behavior: Behavior) => inv<BehaviorState>("behavior_set", { behavior }),
+    onBehaviorChanged: (cb) => t.event.listen<BehaviorState>("behavior-changed", (e) => cb(e.payload)),
+    dismiss: () => inv("dismiss_popup"),
+    closeWindow: () => inv("close_popup"),
+    toggleMaximize: () => inv("toggle_maximize"),
     hotkeysGet: () => inv<Hotkeys>("hotkeys_get"),
     hotkeysSet: (which, combo) => inv<Hotkeys>("hotkeys_set", { which, combo }),
     hotkeysCapture: (on) => inv<void>("hotkeys_capture", { on }),
