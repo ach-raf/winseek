@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { noteScroll } from "./thumbQueue";
 import { PicTile, type PicTileEvents } from "./PicTile";
-import { gridMetrics, type GridMetrics } from "./gridLogic";
+import { appsGridLayout, gridMetrics, type GridMetrics } from "./gridLogic";
 import { compress } from "./sparseGrid";
 import { extOf } from "./previewLogic";
 import type { Backend, DictResult, Hit, LaunchHit, LaunchItem } from "./types";
@@ -208,8 +208,8 @@ const AppTile = memo(function AppTile({ it, i, sel, backend, h }: { it: OvItem; 
          data-sel={sel ? "1" : undefined} data-i={i}
          onClick={() => h.onOpen(i)} onDoubleClick={() => h.onOpen(i)}
          onContextMenu={(e) => h.onMenu(i, e)} onPointerDown={(e) => h.onDown(i, e)}>
-      <FileIcon name={item.title} isDir={false} src={src} variant={item.kind} />
-      <span>{item.title}</span>
+      <span className="ai"><FileIcon name={item.title} isDir={false} src={src} variant={item.kind} /></span>
+      <span className="anbox"><span className="an">{item.title}</span></span>
     </div>
   );
 });
@@ -463,12 +463,19 @@ function useGridInner(scrollRef: React.RefObject<HTMLDivElement | null>, active:
   return w;
 }
 
-export function Overview({ onMore, onGridCols, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord, onDefMore, defStar, defTag }: {
+export function Overview({ onMore, onGridCols, onAppsLayout, appsTotal, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord, onDefMore, defStar, defTag }: {
   /** A plain picture grid (the "Other names containing" fold) scrolled near the end of what is loaded. A sparse
    *  grid never asks: it has every position from the start and reads by chunk itself (`sparse.view`). */
   onMore?: () => void;
   /** The pictures grid's column count (gridMetrics of its measured width) changed: keyboard moves follow it. */
   onGridCols?: (cols: number) => void;
+  /** The home app grid's column count and the number of tiles that fit changed: the owner rebuilds the
+   *  home list (top `shown` apps) and keyboard navigation (by `cols`) from the same numbers. */
+  onAppsLayout?: (cols: number, shown: number) => void;
+  /** Every stored home app (deduped), including ones the current capacity cut off. Layout uses this total,
+   *  so growing the window from popup to full screen brings the extra apps back instead of sticking at the
+   *  smaller capacity. */
+  appsTotal?: number;
   sections: OvSection[]; sel: number; renaming: boolean; query: string; backend: Backend; expanded: boolean;
   /** "Show all" is still reading pages: the list keeps growing. */
   loading?: boolean;
@@ -502,6 +509,37 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
   const gm = useMemo(() => gridMetrics(innerW, Infinity, true), [innerW]);
   const cols = innerW > 0 ? gm.cols : 0;
   useEffect(() => { if (cols > 0) onGridCols?.(cols); }, [cols, onGridCols]);
+  // Home app grid: it stretches to the whole area under the home suggestions (CSS `.list.ov.home-apps`), so
+  // its own content box is the exact space the tiles may fill. Re-measure on window / preview / jobs-strip
+  // changes; the pure layout picks cols / rows / icon size and how many apps fit without ever scrolling.
+  const homeApps = sections.length === 1 && sections[0]?.id === "mostused";
+  const appCount = homeApps ? sections[0]!.items.length : 0;
+  const layoutCount = homeApps ? Math.max(appCount, appsTotal ?? 0) : 0;
+  const appsBox = useRef<HTMLDivElement>(null);
+  const [appBox, setAppBox] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = appsBox.current;
+    if (!el || !homeApps) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const w = el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+      const h = el.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+      setAppBox((p) => (Math.abs(p.w - w) < 0.5 && Math.abs(p.h - h) < 0.5 ? p : { w, h }));
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    measure();
+    return () => ro.disconnect();
+  }, [homeApps]);
+  const appLayout = useMemo(() => appsGridLayout(appBox.w, appBox.h, layoutCount), [appBox, layoutCount]);
+  useEffect(() => {
+    if (homeApps && appBox.w > 0) onAppsLayout?.(appLayout.cols, appLayout.shown);
+  }, [homeApps, appBox.w, appLayout.cols, appLayout.shown, onAppsLayout]);
+  const appStyle = {
+    "--ai": `${appLayout.icon}px`, "--ahal": `${appLayout.halo}px`, "--agap": `${appLayout.labelGap}px`,
+    "--afont": `${appLayout.font}px`, "--agrid": `${appLayout.gap}px`,
+    gridTemplateColumns: `repeat(${appLayout.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${appLayout.rows}, minmax(0, 1fr))`,
+  } as CSSProperties;
   const picEv = useMemo<PicTileEvents>(() => ({
     onClick: (i) => handlers.onSelect(i),
     onDoubleClick: (i) => handlers.onOpen(i),
@@ -510,7 +548,7 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
   }), [handlers]);
   const gridStyle = { "--pic-cols": cols > 0 ? cols : "auto-fill", "--pic-w": `${gm.tileW}px`, "--pic-h": `${gm.tileH}px` } as CSSProperties;
   return (
-    <div className="list ov" ref={scrollRef} role="listbox" aria-label="Results">
+    <div className={"list ov" + (homeApps ? " home-apps" : "")} ref={scrollRef} role="listbox" aria-label="Results">
       {lead}
       {sections.map((s, si) => {
         const start = starts[si]!; // one offset per section, always in range
@@ -540,8 +578,8 @@ export function Overview({ onMore, onGridCols, sections, sel, renaming, query, b
                 return out;
               }} />
             ) : s.id === "mostused" ? (
-              <div className="grid apps">
-                {s.items.map((it, j) => <AppTile key={it.key} it={it} i={start + j} sel={start + j === sel} backend={backend} h={handlers} />)}
+              <div className="grid apps" ref={appsBox} style={appStyle}>
+                {s.items.slice(0, Math.min(appLayout.shown, s.items.length)).map((it, j) => <AppTile key={it.key} it={it} i={start + j} sel={start + j === sel} backend={backend} h={handlers} />)}
               </div>
             ) : (
               <Windowed scrollRef={scrollRef} count={s.items.length} className="rows" render={(from, to) =>

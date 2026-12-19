@@ -143,7 +143,7 @@ function navOfItems(flat: OvItem[]): OvNav {
   return { length: flat.length, spans, at: (i) => flat[i], keyAt: (i) => flat[i]?.key, indexOf: (k) => flat.findIndex((x) => x.key === k) };
 }
 
-/** Photo grid columns in the compact popup (the full window shows 5, the app grid 6 / 8). */
+/** Photo grid columns in the compact popup (the full window measures its own; the app grid is fully measured too). */
 export const GRID_COLS = 4;
 const GRID_ROWS = 2;
 /** Sections drawn as a tile grid: arrow keys walk them by column. */
@@ -566,9 +566,9 @@ function sparsePictures(
 // ---- home: "Most used" apps + settings (a stored launch count); a drive-scoped home lists that drive's recent files ----
 
 export interface MruEntry { item: LaunchItem; n: number; t: number }
-export const MRU_MAX = 24;
-/** Rows of tiles the home shows. */
-export const HOME_ROWS = 3;
+/** Stored launch history. The home grid shows only the top N that fit its measured box (appsGridLayout),
+ *  so a large screen can fill itself with more apps instead of stopping at a fixed 3-row cap. */
+export const MRU_MAX = 64;
 
 /** Most launched first; ties: most recent first (the one order bump/restore must agree on). */
 const mruOrder = (a: MruEntry, b: MruEntry): number => b.n - a.n || b.t - a.t;

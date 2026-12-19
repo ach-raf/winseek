@@ -48,6 +48,11 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .sh { display: flex; align-items: baseline; gap: 8px; padding: var(--sp-3) var(--sp-2) 5px; font-size: 0.75rem; font-weight: 600; color: var(--fg3); }
 /* home tiles run headless (no "Most used" label): the section picks up the head's top padding itself */
 .s-mostused:not(:has(.sh)) { padding-top: var(--sp-3); }
+/* Home (suggestions + Most used only): the list is a column, and the app grid takes every pixel left under
+ * the suggestions. It never scrolls — appsGridLayout() picks the cols / rows / icon size that fit the box. */
+.list.ov.home-apps { display: flex; flex-direction: column; overflow: hidden; }
+.list.ov.home-apps > .qsug { flex: none; }
+.list.ov.home-apps > .s-mostused { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .sh small { font-weight: 400; font-size: 0.75rem; margin-left: auto; display: inline-flex; align-items: baseline; gap: 10px; }
 .sh .more { font: inherit; font-weight: 500; color: var(--fg2); padding: 0 2px; border-radius: 4px; }
 .sh .more:hover { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
@@ -162,30 +167,31 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 .ic.sys > svg { width: 56%; height: 56%; }
 
 /* ---- grids: most-used apps, photos ---- */
-/* .grid.apps column counts (6 compact / 7 full) mirror App.tsx gridCols.mostused. */
 .grid { display: grid; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) 6px; }
-.grid.apps { grid-template-columns: repeat(6, 1fr); }
-.shell.full .grid.apps { grid-template-columns: repeat(7, 1fr); }
+/* App grid: inline styles from appsGridLayout() set columns, rows and the --a* tile metrics. The grid
+ * fills its measured box, so one CSS layout covers popup, full window, full screen and every resize. */
+.grid.apps { flex: 1; min-height: 0; min-width: 0; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--agrid, var(--sp-2)); align-items: stretch; align-content: stretch; }
 .shell.full .grid { padding-left: 10px; padding-right: 10px; } /* 12 + 10 = the 22px gutter */
-/* App tile (Apple Launchpad / Finder language): one rounded plate holds icon AND name, names wrap to
- * two lines instead of cutting to "Visua...", hover lifts the icon, selection fills the whole plate. */
-.atile { --ai: 46px; display: grid; grid-template-rows: var(--ai) 33px; justify-items: center; align-content: start; gap: 9px; padding: 14px 0 8px; cursor: default; min-width: 0; position: relative; transition: transform .1s ease; }
-.shell.full .atile { --ai: 50px; }
+/* App tile (Apple Launchpad / Finder language): icon and a two-line name box centered in their cell.
+ * --ai icon plate, --ahal halo padding, --agap icon/label gap, --afont label size (all from gridLogic). */
+.atile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--agap, 9px); height: 100%; min-width: 0; min-height: 0; padding: 0; cursor: default; position: relative; }
+.atile .ai { position: relative; width: var(--ai, 46px); height: var(--ai, 46px); flex: none; display: block; transition: transform .16s cubic-bezier(.2,.8,.3,1.2); }
 /* Finder icon-view language: the highlight is a rounded square hugging the ICON (never the whole
- * tile, so it cannot stretch with a two-line name); a selected name sits in a small accent pill. */
-.atile::before { content: ""; position: absolute; top: calc(14px - 9px); left: 50%; width: calc(var(--ai) + 18px); height: calc(var(--ai) + 18px); margin-left: calc((var(--ai) + 18px) / -2); border-radius: 22px; background: transparent; transition: background .14s ease, box-shadow .14s ease; pointer-events: none; }
-.atile .ic { position: relative; width: var(--ai); height: var(--ai); border-radius: 22%; transition: transform .16s cubic-bezier(.2,.8,.3,1.2); }
-.atile .ic.app { font-size: calc(var(--ai) * .41); }
-.atile > span:not(.ic) { position: relative; font-size: 0.75rem; line-height: 1.25; font-weight: 500; color: var(--fg2); max-width: 100%; text-align: center; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; padding: 1px 4px; border-radius: 9px; transition: background .14s ease, color .14s ease; }
-.atile:hover::before { background: color-mix(in oklab, var(--fg) 9%, transparent); }
-.atile:hover > span:not(.ic) { color: var(--fg); }
-/* Full name on hover / selection (Finder opens the label the same way): it floats over the tile, so the
- * row never changes height, and it may be a little wider than the tile. */
-.atile:hover > span:not(.ic), .atile.sel > span:not(.ic) { position: absolute; z-index: 5; top: calc(14px + var(--ai) + 9px); left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% + 20px); display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
-.atile:hover > span:not(.ic) { background: var(--bg3); box-shadow: var(--pop-shadow); }
-.atile:active .ic { transform: scale(.94); }
-.atile.sel::before { background: color-mix(in oklab, var(--acc) 22%, transparent); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--acc) 75%, transparent); }
-.atile.sel > span:not(.ic) { background: var(--acc); color: var(--acc-ink); font-weight: 600; }
+ * cell, so it cannot stretch with a two-line name); a selected name sits in a small accent pill. */
+.atile .ai::before { content: ""; position: absolute; inset: calc(var(--ahal, 7px) * -1); border-radius: calc(var(--ai, 46px) * .44); background: transparent; transition: background .14s ease, box-shadow .14s ease; pointer-events: none; }
+.atile .ic { position: relative; width: 100%; height: 100%; border-radius: 22%; }
+.atile .ic.app { font-size: calc(var(--ai, 46px) * .41); }
+.atile .anbox { position: relative; flex: none; width: 100%; height: calc(var(--afont, 0.75rem) * 2.5); display: flex; justify-content: center; align-items: flex-start; }
+.atile .an { position: relative; font-size: var(--afont, 0.75rem); line-height: 1.25; font-weight: 500; color: var(--fg2); max-width: 100%; text-align: center; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; padding: 1px 4px; border-radius: 9px; transition: background .14s ease, color .14s ease; }
+.atile:hover .ai::before { background: color-mix(in oklab, var(--fg) 9%, transparent); }
+.atile:hover .an { color: var(--fg); }
+/* Full name on hover / selection (Finder opens the label the same way): it floats out of the label box,
+ * so the tile never changes height, and it may be a little wider than the cell. */
+.atile:hover .an, .atile.sel .an { position: absolute; z-index: 5; top: 0; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% + 20px); display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+.atile:hover .an { background: var(--bg3); box-shadow: var(--pop-shadow); }
+.atile:active .ai { transform: scale(.94); }
+.atile.sel .ai::before { background: color-mix(in oklab, var(--acc) 22%, transparent); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--acc) 75%, transparent); }
+.atile.sel .an { background: var(--acc); color: var(--acc-ink); font-weight: 600; }
 
 .calc { margin: var(--sp-2) var(--sp-2) 2px; padding: var(--sp-4); border-radius: 12px; background: var(--bg2); border: var(--card-border); box-shadow: var(--card-shadow); display: flex; align-items: center; gap: var(--sp-4); cursor: default; }
 .shell.full .calc { margin-left: 10px; margin-right: 10px; } /* 12 + 10 = the 22px gutter */
