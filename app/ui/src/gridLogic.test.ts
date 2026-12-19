@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { APP_IDEAL_ASPECT, APP_MAX_ICON, APP_MIN_CELL_W, APP_MIN_ICON, MIN_COLS, PIC_GAP, PIC_H, PIC_W, appTileHeight, appsGridLayout, gridMetrics, gridMove, gridStep, quickLookKey, rangeForViewport, rowOf, rowsFor, sectionLayout } from "./gridLogic.ts";
+import { APP_FONT, APP_GAP, APP_HALO, APP_ICON_COMPACT, APP_ICON_FULL, APP_LABEL_GAP, APP_MIN_CELL_W, MIN_COLS, PIC_GAP, PIC_H, PIC_W, appTileHeight, appsGridLayout, gridMetrics, gridMove, gridStep, quickLookKey, rangeForViewport, rowOf, rowsFor, sectionLayout } from "./gridLogic.ts";
 
 test("gridMetrics: the tile size is the same at every width; only the column count changes", () => {
   for (const w of [560, 600, 748, 900, 1200]) {
@@ -75,78 +75,81 @@ test("gridMove crosses months in the same column", () => {
   assert.equal(gridMove(5, "ArrowDown", [], 3), 0);
 });
 
-test("appsGridLayout: a tile fits inside its cell, halo included, at every screen size", () => {
-  for (const [w, h] of [[748, 300], [640, 500], [1000, 500], [1450, 900], [2000, 1100], [3200, 1800], [300, 200], [120, 90], [20, 16]] as const) {
-    for (const count of [1, 4, 8, 12, 21, 24, 64]) {
-      const g = appsGridLayout(w, h, count);
-      assert.ok(g.cols >= 1 && g.rows >= 1, `${w}x${h} n=${count}`);
-      assert.ok(g.shown <= count, "never more tiles than apps");
-      assert.equal(g.rows, Math.ceil(g.shown / g.cols), "no empty trailing row");
-      if (g.icon >= APP_MIN_ICON) {
-        assert.ok(g.icon + 2 * g.halo <= g.cellW + 1e-6, `width fits ${w}x${h} n=${count}`);
-        assert.ok(appTileHeight(g.icon) <= g.cellH + 1e-6, `height fits ${w}x${h} n=${count}`);
-        assert.ok(g.cols * g.cellW + (g.cols - 1) * g.gap <= w + 1e-6, "columns stay in the box");
-        assert.ok(g.rows * g.cellH + (g.rows - 1) * g.gap <= h + 1e-6, "rows stay in the box");
-        assert.ok(g.cellW >= APP_MIN_CELL_W - 1e-6, "cells keep their readable width");
+test("appsGridLayout: icons never grow with the screen — only the capped count of apps does", () => {
+  for (const icon of [APP_ICON_COMPACT, APP_ICON_FULL]) {
+    for (const [w, h] of [[738, 277], [626, 517], [900, 500], [1394, 997], [3200, 1800]] as const) {
+      const g = appsGridLayout(w, h, 1000, icon);
+      assert.equal(g.icon, icon, `${w}x${h} keeps the fixed icon`);
+      assert.equal(g.font, APP_FONT);
+      assert.equal(g.halo, APP_HALO);
+      assert.equal(g.labelGap, APP_LABEL_GAP);
+      assert.equal(g.gap, APP_GAP);
+    }
+  }
+  assert.equal(APP_ICON_COMPACT, 46);
+  assert.equal(APP_ICON_FULL, 50);
+  assert.equal(APP_FONT, 12);
+});
+
+test("appsGridLayout: a tile fits inside its cell, halo included, and the grid never leaves its box", () => {
+  for (const icon of [APP_ICON_COMPACT, APP_ICON_FULL]) {
+    for (const [w, h] of [[738, 277], [626, 517], [1394, 997], [300, 200], [120, 90], [20, 16]] as const) {
+      for (const count of [1, 4, 8, 12, 21, 24, 64, 1000]) {
+        const g = appsGridLayout(w, h, count, icon);
+        assert.ok(g.cols >= 1 && g.rows >= 1, `${w}x${h} n=${count}`);
+        assert.ok(g.shown <= count, "never more tiles than apps");
+        assert.equal(g.rows, Math.ceil(g.shown / g.cols), "every drawn row has tiles");
+        if (g.cellH >= appTileHeight(icon)) {
+          assert.ok(appTileHeight(icon) <= g.cellH + 1e-6, `height fits ${w}x${h} n=${count}`);
+          assert.ok(g.cellW >= APP_MIN_CELL_W - 1e-6, "cells keep their readable width");
+          assert.ok(g.icon + 2 * g.halo <= g.cellW + 1e-6, "halo fits horizontally");
+          assert.ok(g.cols * g.cellW + (g.cols - 1) * g.gap <= w + 1e-6, "columns stay in the box");
+          assert.ok(g.rows * g.cellH + (g.rows - 1) * g.gap <= h + 1e-6, "rows stay in the box");
+        }
       }
     }
   }
 });
 
-test("appsGridLayout: all apps show when they fit, and the grid fills the box without scrolling", () => {
-  const compact = appsGridLayout(700, 300, 21);
-  assert.equal(compact.shown, 21);
-  assert.equal(compact.cols * compact.rows, 21, "21 apps land in a complete 7x3 block in the popup");
-  assert.ok(compact.cellH >= 90, "popup tiles stay usable");
+test("appsGridLayout: the number of apps grows with real estate (compact < full < screen)", () => {
+  // Measured content boxes of the mock: compact popup, full window (sidebar + preview), 2048 full screen.
+  const compact = appsGridLayout(738, 277, 1000, APP_ICON_COMPACT);
+  const full = appsGridLayout(626, 517, 1000, APP_ICON_FULL);
+  const screen = appsGridLayout(1394, 997, 1000, APP_ICON_FULL);
+  assert.equal(compact.shown, 8 * 3);
+  assert.deepEqual([compact.cols, compact.rows], [8, 3]);
+  assert.equal(full.shown, 7 * 5);
+  assert.deepEqual([full.cols, full.rows], [7, 5]);
+  assert.equal(screen.shown, 16 * 10);
+  assert.deepEqual([screen.cols, screen.rows], [16, 10]);
+  assert.ok(compact.shown < full.shown && full.shown < screen.shown, "more room shows more apps");
 
-  const full = appsGridLayout(636, 500, 24);
-  assert.equal(full.shown, 24);
-  assert.ok(full.cols >= 5 && full.cols <= 8);
-  assert.ok(full.cellW * full.cols + full.gap * (full.cols - 1) <= 636 + 1e-6);
-  assert.ok(full.cellH * full.rows + full.gap * (full.rows - 1) <= 500 + 1e-6);
-
-  const screen = appsGridLayout(1450, 950, 21);
-  assert.equal(screen.shown, 21);
-  assert.equal(screen.cols * screen.rows, 21, "the full-screen block is complete, with no ragged row");
-  assert.ok(screen.cellW * screen.cols + screen.gap * (screen.cols - 1) > 1450 - 80, "fills the screen width");
-  assert.ok(screen.cellH * screen.rows + screen.gap * (screen.rows - 1) > 950 - 60, "fills the screen height");
-  assert.ok(screen.icon <= APP_MAX_ICON + 1e-6);
-
-  const square = appsGridLayout(1450, 950, 24);
-  assert.equal(square.cols, 6);
-  assert.equal(square.rows, 4);
-  assert.ok(Math.abs(square.cellW / square.cellH - APP_IDEAL_ASPECT) < 0.1, "24 tiles pick a balanced 6x4 block");
+  // 64 stored apps: each surface shows as many as fit, capped by the stored count.
+  assert.equal(appsGridLayout(738, 277, 64, APP_ICON_COMPACT).shown, 24);
+  assert.equal(appsGridLayout(626, 517, 64, APP_ICON_FULL).shown, 35);
+  assert.equal(appsGridLayout(1394, 997, 64, APP_ICON_FULL).shown, 64);
+  // 21 stored apps: all show everywhere; the full window balances them into a complete 7x3 block.
+  const full21 = appsGridLayout(626, 517, 21, APP_ICON_FULL);
+  assert.deepEqual([full21.cols, full21.rows, full21.shown], [7, 3, 21]);
+  const compact21 = appsGridLayout(738, 277, 21, APP_ICON_COMPACT);
+  assert.deepEqual([compact21.cols, compact21.rows, compact21.shown], [7, 3, 21]);
+  // 30 stored apps in 7 available columns: balanced 6x5 instead of a ragged 7-column block.
+  const full30 = appsGridLayout(626, 517, 30, APP_ICON_FULL);
+  assert.deepEqual([full30.cols, full30.rows, full30.shown], [6, 5, 30]);
 });
 
-test("appsGridLayout: the tile count adapts to the area, and tiny boxes still fit one tile", () => {
-  const compact = appsGridLayout(700, 300, 64);
-  const full = appsGridLayout(636, 500, 64);
-  const screen = appsGridLayout(1450, 950, 64);
-  assert.ok(compact.shown < full.shown, `compact ${compact.shown} < full ${full.shown}`);
-  assert.ok(full.shown < screen.shown, `full ${full.shown} < screen ${screen.shown}`);
-  assert.equal(compact.cols * compact.rows, compact.shown, "capacity-limited grid shows exactly the cells that fit");
-  assert.equal(screen.shown, 64, "a large screen shows every stored app");
+test("appsGridLayout: row pitch stays fixed when a short list does not fill the height; tiny boxes still show one", () => {
+  const sparse = appsGridLayout(1394, 997, 21, APP_ICON_FULL);
+  assert.equal(sparse.shown, 21);
+  assert.equal(sparse.rows, 2);
+  assert.ok(sparse.cellH < 110, "a short list does not stretch rows to fill a tall screen");
+  assert.ok(sparse.rows * sparse.cellH + (sparse.rows - 1) * sparse.gap < 997 / 2, "rows sit at the fixed pitch");
 
-  const tiny = appsGridLayout(80, 60, 9);
-  assert.equal(tiny.cols, 1);
-  assert.equal(tiny.rows, 1);
-  assert.equal(tiny.shown, 1);
-  assert.ok(tiny.icon > 0 && tiny.icon <= APP_MIN_ICON);
-
-  const unmeasured = appsGridLayout(0, 0, 24);
+  const tiny = appsGridLayout(80, 60, 9, APP_ICON_FULL);
+  assert.deepEqual([tiny.cols, tiny.rows, tiny.shown], [1, 1, 1]);
+  const unmeasured = appsGridLayout(0, 0, 24, APP_ICON_FULL);
   assert.equal(unmeasured.shown, 24, "before measuring, no app is hidden");
-  assert.equal(appsGridLayout(700, 300, 0).shown, 0);
-});
-
-test("appsGridLayout: count alone drives the split — more apps do not shrink existing tiles below the floor", () => {
-  const a = appsGridLayout(1450, 950, 12);
-  assert.equal(a.shown, 12);
-  assert.ok(a.icon >= APP_MIN_ICON);
-  assert.ok(a.cols * a.rows >= 12);
-  for (const [w, h, n] of [[748, 300, 24], [636, 500, 64], [1450, 950, 64]] as const) {
-    const g = appsGridLayout(w, h, n);
-    assert.ok(g.icon >= APP_MIN_ICON - 1e-6 && g.icon <= APP_MAX_ICON + 1e-6, `${w}x${h} n=${n}: icon ${g.icon}`);
-  }
+  assert.equal(appsGridLayout(700, 300, 0, APP_ICON_COMPACT).shown, 0);
 });
 
 test("quickLookKey: Space toggles, Escape closes only while open", () => {

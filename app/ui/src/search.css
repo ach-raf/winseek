@@ -168,21 +168,21 @@ html.web.view-full .shell { border-radius: 0; border: 0; }
 
 /* ---- grids: most-used apps, photos ---- */
 .grid { display: grid; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) 6px; }
-/* App grid: inline styles from appsGridLayout() set columns, rows and the --a* tile metrics. The grid
- * fills its measured box, so one CSS layout covers popup, full window, full screen and every resize. */
-.grid.apps { flex: 1; min-height: 0; min-width: 0; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--agrid, var(--sp-2)); align-items: stretch; align-content: stretch; }
+/* App grid: inline styles from appsGridLayout() set how many columns / fixed-pitch rows fit and the --a*
+ * tile metrics. The box is a capacity, never a scale: icons stay 46 / 50 px and more boxes mean more apps. */
+.grid.apps { flex: 1; min-height: 0; min-width: 0; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--agrid, 6px); align-items: stretch; align-content: start; }
 .shell.full .grid { padding-left: 10px; padding-right: 10px; } /* 12 + 10 = the 22px gutter */
 /* App tile (Apple Launchpad / Finder language): icon and a two-line name box centered in their cell.
- * --ai icon plate, --ahal halo padding, --agap icon/label gap, --afont label size (all from gridLogic). */
-.atile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--agap, 9px); height: 100%; min-width: 0; min-height: 0; padding: 0; cursor: default; position: relative; }
+ * --ai icon plate (46 compact / 50 full), --ahal halo padding (6), --agap icon/label gap (6), --afont 12px. */
+.atile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--agap, 6px); height: 100%; min-width: 0; min-height: 0; padding: 0; cursor: default; position: relative; }
 .atile .ai { position: relative; width: var(--ai, 46px); height: var(--ai, 46px); flex: none; display: block; transition: transform .16s cubic-bezier(.2,.8,.3,1.2); }
 /* Finder icon-view language: the highlight is a rounded square hugging the ICON (never the whole
  * cell, so it cannot stretch with a two-line name); a selected name sits in a small accent pill. */
-.atile .ai::before { content: ""; position: absolute; inset: calc(var(--ahal, 7px) * -1); border-radius: calc(var(--ai, 46px) * .44); background: transparent; transition: background .14s ease, box-shadow .14s ease; pointer-events: none; }
+.atile .ai::before { content: ""; position: absolute; inset: calc(var(--ahal, 6px) * -1); border-radius: calc(var(--ai, 46px) * .44); background: transparent; transition: background .14s ease, box-shadow .14s ease; pointer-events: none; }
 .atile .ic { position: relative; width: 100%; height: 100%; border-radius: 22%; }
 .atile .ic.app { font-size: calc(var(--ai, 46px) * .41); }
-.atile .anbox { position: relative; flex: none; width: 100%; height: calc(var(--afont, 0.75rem) * 2.5); display: flex; justify-content: center; align-items: flex-start; }
-.atile .an { position: relative; font-size: var(--afont, 0.75rem); line-height: 1.25; font-weight: 500; color: var(--fg2); max-width: 100%; text-align: center; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; padding: 1px 4px; border-radius: 9px; transition: background .14s ease, color .14s ease; }
+.atile .anbox { position: relative; flex: none; width: 100%; height: calc(var(--afont, 12px) * 2.5); display: flex; justify-content: center; align-items: flex-start; }
+.atile .an { position: relative; font-size: var(--afont, 12px); line-height: 1.25; font-weight: 500; color: var(--fg2); max-width: 100%; text-align: center; overflow-wrap: break-word; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; padding: 1px 4px; border-radius: 9px; transition: background .14s ease, color .14s ease; }
 .atile:hover .ai::before { background: color-mix(in oklab, var(--fg) 9%, transparent); }
 .atile:hover .an { color: var(--fg); }
 /* Full name on hover / selection (Finder opens the label the same way): it floats out of the label box,

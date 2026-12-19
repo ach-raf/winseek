@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { noteScroll } from "./thumbQueue";
 import { PicTile, type PicTileEvents } from "./PicTile";
-import { appsGridLayout, gridMetrics, type GridMetrics } from "./gridLogic";
+import { APP_ICON_COMPACT, appsGridLayout, gridMetrics, type GridMetrics } from "./gridLogic";
 import { compress } from "./sparseGrid";
 import { extOf } from "./previewLogic";
 import type { Backend, DictResult, Hit, LaunchHit, LaunchItem } from "./types";
@@ -463,7 +463,7 @@ function useGridInner(scrollRef: React.RefObject<HTMLDivElement | null>, active:
   return w;
 }
 
-export function Overview({ onMore, onGridCols, onAppsLayout, appsTotal, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord, onDefMore, defStar, defTag }: {
+export function Overview({ onMore, onGridCols, onAppsLayout, appsTotal, appsIcon = APP_ICON_COMPACT, sections, sel, renaming, query, backend, expanded, loading, handlers, onExpand, onBack, onToggleWeak, onToggleFold, scrollRef, armed, lead, defOpen, onDefToggle, onDefWord, onDefMore, defStar, defTag }: {
   /** A plain picture grid (the "Other names containing" fold) scrolled near the end of what is loaded. A sparse
    *  grid never asks: it has every position from the start and reads by chunk itself (`sparse.view`). */
   onMore?: () => void;
@@ -476,6 +476,8 @@ export function Overview({ onMore, onGridCols, onAppsLayout, appsTotal, sections
    *  so growing the window from popup to full screen brings the extra apps back instead of sticking at the
    *  smaller capacity. */
   appsTotal?: number;
+  /** Fixed icon plate for home app tiles (46 compact, 50 full layout) — never scaled by available space. */
+  appsIcon?: number;
   sections: OvSection[]; sel: number; renaming: boolean; query: string; backend: Backend; expanded: boolean;
   /** "Show all" is still reading pages: the list keeps growing. */
   loading?: boolean;
@@ -531,14 +533,16 @@ export function Overview({ onMore, onGridCols, onAppsLayout, appsTotal, sections
     measure();
     return () => ro.disconnect();
   }, [homeApps]);
-  const appLayout = useMemo(() => appsGridLayout(appBox.w, appBox.h, layoutCount), [appBox, layoutCount]);
+  const appLayout = useMemo(() => appsGridLayout(appBox.w, appBox.h, layoutCount, appsIcon), [appBox, layoutCount, appsIcon]);
   useEffect(() => {
     if (homeApps && appBox.w > 0) onAppsLayout?.(appLayout.cols, appLayout.shown);
   }, [homeApps, appBox.w, appLayout.cols, appLayout.shown, onAppsLayout]);
   const appStyle = {
     "--ai": `${appLayout.icon}px`, "--ahal": `${appLayout.halo}px`, "--agap": `${appLayout.labelGap}px`,
     "--afont": `${appLayout.font}px`, "--agrid": `${appLayout.gap}px`,
-    gridTemplateColumns: `repeat(${appLayout.cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${appLayout.rows}, minmax(0, 1fr))`,
+    // Columns fill the width; row height is the fixed tile pitch (never stretched when fewer apps are left).
+    gridTemplateColumns: `repeat(${appLayout.cols}, minmax(0, 1fr))`,
+    gridTemplateRows: `repeat(${appLayout.rows}, ${Math.max(0, appLayout.cellH)}px)`,
   } as CSSProperties;
   const picEv = useMemo<PicTileEvents>(() => ({
     onClick: (i) => handlers.onSelect(i),
