@@ -220,7 +220,7 @@ test("bumpMru keeps settings next to apps, most used first, capped at MRU_MAX", 
   l = bumpMru(l, setting, 2);
   l = bumpMru(l, setting, 3);
   assert.deepEqual(l.map((e) => [e.item.id, e.n]), [["ms-settings:display", 2], ["a", 1]]);
-  for (let i = 0; i < 40; i++) l = bumpMru(l, it("x" + i), 10 + i);
+  for (let i = 0; i < MRU_MAX + 10; i++) l = bumpMru(l, it("x" + i), 10 + i);
   assert.equal(l.length, MRU_MAX);
   assert.equal(l[0]?.item.id, "ms-settings:display");
 });

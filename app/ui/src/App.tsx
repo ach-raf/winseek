@@ -20,7 +20,7 @@ import { RowMenu } from "./RowMenu";
 import { KeyHints } from "./Hint";
 import { SemanticHint, pathKey, semAccepts, whyName } from "./Semantic";
 import { HitRow, Overview, LaunchPreview, launchVerb, type ItemHandlers } from "./Overview";
-import { baseName, buildHome, buildOverview, bumpMru, meaningOnly, DEFAULT_HOME_QUERIES, EXAMPLE_QUERIES, HOME_ROWS, expandable, fmtMs, isGrid, matchPct, onDrive, ovKeyNear, ovMove, removeMru, restoreMru, scopeDrive, type Expand, type GridCols, type MruEntry, type OvItem } from "./overviewLogic";
+import { baseName, buildHome, buildOverview, bumpMru, meaningOnly, DEFAULT_HOME_QUERIES, EXAMPLE_QUERIES, MRU_MAX, expandable, fmtMs, isGrid, matchPct, onDrive, ovKeyNear, ovMove, removeMru, restoreMru, scopeDrive, type Expand, type GridCols, type MruEntry, type OvItem } from "./overviewLogic";
 import Library from "./Library";
 import { Sidebar, WindowControls, type Page } from "./Sidebar";
 import Dictionary from "./Dictionary";
@@ -538,11 +538,15 @@ export default function App({ backend }: { backend: Backend }) {
     () => (lcfg?.portable === false ? [] : portableApps(headRows.filter((h): h is Hit => !!h), parsed.text, launch)),
     [lcfg, headRows, parsed.text, launch],
   );
-  // Tile grids per layout: photos as many exact-size tiles as fit, most-used apps 6 / 7 (full mode shows 7 wide
-  // Launchpad tiles; MRU_MAX still stores 12). Keep in sync with .grid.apps in search.css.
-  // The pictures grid is the shared exact-size grid: its column count is what fits (Overview measures it).
+  // Tile grids: the pictures grid is the shared exact-size grid (its column count is what fits — Overview
+  // measures it). The home's most-used grid measures its own box inside Overview and reports back how many
+  // columns and tiles fit, so popup, full window, full screen and any window resize all share one layout.
   const [picCols, setPicCols] = useState(4);
-  const gridCols: GridCols = useMemo(() => ({ images: picCols, namepics: picCols, mostused: full ? 7 : 6 }), [full, picCols]);
+  const [appGrid, setAppGrid] = useState({ cols: 6, shown: MRU_MAX });
+  const onAppsLayout = useCallback((cols: number, shown: number) => {
+    setAppGrid((p) => (p.cols === cols && p.shown === shown ? p : { cols, shown }));
+  }, []);
+  const gridCols: GridCols = useMemo(() => ({ images: picCols, namepics: picCols, mostused: appGrid.cols }), [appGrid.cols, picCols]);
   // No history yet: a few generic launcher picks (well-known apps and settings), fetched once; never personal.
   const [defaultHits, setDefaultHits] = useState<LaunchHit[] | null>(null);
   const homeEmpty = isRecent && !drive && mru.length === 0;
@@ -557,9 +561,16 @@ export default function App({ backend }: { backend: Backend }) {
   const mruHits = useMemo((): LaunchHit[] => (drive ? [] : mru.length
     ? mru.map((e) => ({ item: e.item, score: 0, ranges: [], confirm: false }))
     : defaultHits ?? []), [mru, drive, defaultHits]);
+  // Deduped home-app total (the same rule buildHome uses): the app grid sizes its capacity from this, not from
+  // the already-truncated section, so shrinking then growing the window restores the tiles that fit again.
+  const appsTotal = useMemo(() => {
+    const seen = new Set<string>();
+    for (const h of mruHits) seen.add(h.item.id);
+    return seen.size;
+  }, [mruHits]);
   const ov = useMemo(
     () => (isRecent
-      ? buildHome({ mru: mruHits, maxTiles: gridCols.mostused! * HOME_ROWS })
+      ? buildHome({ mru: mruHits, maxTiles: appGrid.shown })
       : buildOverview({
         names: settingsScope || meaningScope ? [] : headRows, nameTotal: settingsScope || meaningScope ? 0 : data.total, sem: semHits, semMore: sem.more, reranked: sem.reranked, text: parsed.text,
         picNames: picNames?.hits, picTotal: picNamesNow?.total, picTail: picTail?.hits, picNameTotal: effFilter === "images" ? data.total : nameCounts?.images,
@@ -567,7 +578,7 @@ export default function App({ backend }: { backend: Backend }) {
         photoCols: gridCols.images, weakOpen, groupByKind, kindFolds,
         picGrid: picsOpen && picsWanted ? { total: picGrid.total, at: picGrid.at, view: picGrid.view } : undefined,
       })),
-    [isRecent, mruHits, gridCols, headRows, picNames, picNamesNow, picTail, effFilter, nameCounts, data.total, semHits, sem.more, sem.reranked, parsed.text, ovExpand, launchSel, portable, calcResult, defn, settingsScope, meaningScope, weakOpen, groupByKind, kindFolds, picsOpen, picsWanted, picGrid.total, picGrid.at, picGrid.view],
+    [isRecent, mruHits, appGrid.shown, gridCols, headRows, picNames, picNamesNow, picTail, effFilter, nameCounts, data.total, semHits, sem.more, sem.reranked, parsed.text, ovExpand, launchSel, portable, calcResult, defn, settingsScope, meaningScope, weakOpen, groupByKind, kindFolds, picsOpen, picsWanted, picGrid.total, picGrid.at, picGrid.view],
   );
   // The meaning matches the name index does not count, for the type chips (any view, not just the opened grid).
   const byMeaning = useMemo(() => (isRecent || settingsScope ? { picsByMeaning: 0, docsByMeaning: 0 } : meaningOnly(semHits, parsed.text, (n) => kindOf(n, false) === "image")),
@@ -2356,7 +2367,7 @@ export default function App({ backend }: { backend: Backend }) {
               // "Empty" is a data verdict, never a fold one: a collapsed kind group still reports total > 0 and keeps its
               // reopenable heading, so folds can never produce the dead "No results" screen (folds persist in storage).
             ) : ov.nav.length > 0 || ov.sections.some((s) => s.total > 0) || isRecent ? (
-              <Overview onMore={moreTail} onGridCols={setPicCols} sections={ov.sections} sel={osel} renaming={renaming} query={parsed.text} backend={backend} expanded={!!expand} loading={sem.loading || picsBusy}
+              <Overview onMore={moreTail} onGridCols={setPicCols} onAppsLayout={onAppsLayout} appsTotal={appsTotal} sections={ov.sections} sel={osel} renaming={renaming} query={parsed.text} backend={backend} expanded={!!expand} loading={sem.loading || picsBusy}
                         handlers={ovHandlers} onExpand={(id) => { if (id !== "top") setExpand(id as Expand); refocus(); }} onBack={() => { setExpand(null); refocus(); }} onToggleWeak={() => { setWeakOpen((o) => !o); refocus(); }} onToggleFold={(id) => { toggleKindFold(id.slice(2)); refocus(); }} scrollRef={ovRef} armed={armed} lead={qsug}
                         defOpen={defOpen} onDefToggle={() => setDefOpen((v) => !v)}
                         onDefWord={(w) => { histAt.current = -1; setQuery(/\s/.test(w) ? `define ${w}` : w); inputRef.current?.focus(); }}
