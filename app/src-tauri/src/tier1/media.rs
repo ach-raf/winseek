@@ -35,8 +35,14 @@ use super::crawler::KIND_VIDEO;
 use super::embedder::{is_gpu_busy, is_no_audio, EmbedError, Embedder};
 use super::guard;
 
-/// `WINSEEK_FFMPEG` overrides the install lookup (dev).
+/// `WINSEEK_FFMPEG` overrides the install lookup (debug builds only, via [`env_override`]).
 pub const ENV_FFMPEG: &str = "WINSEEK_FFMPEG";
+
+/// The `WINSEEK_FFMPEG` dev override: honoured in debug builds only, so a release install never
+/// runs an executable chosen by the environment.
+pub fn env_override() -> Option<std::ffi::OsString> {
+    super::dev_env(ENV_FFMPEG)
+}
 
 pub const SAMPLE_RATE: u32 = 16_000;
 /// 16-bit mono.
@@ -510,9 +516,9 @@ pub fn locate_ffmpeg() -> Option<PathBuf> {
 }
 
 fn locate_ffmpeg_uncached() -> Option<PathBuf> {
-    // the override and our own install first; a broken one falls through to the next place
+    // the override (debug builds only) and our own install first; a broken one falls through
     if let Some(p) = locate_ffmpeg_in(
-        std::env::var_os(ENV_FFMPEG).as_deref(),
+        env_override().as_deref(),
         super::data_root().as_deref(),
         &Manifest::embedded(),
     ) {

@@ -597,7 +597,7 @@ fn models_section(
         files: root
             .map(|r| model_files(manifest, &embedder::models_dir(r)))
             .unwrap_or_default(),
-        pdfium: pdfium_section(root, manifest, std::env::var_os(pdf::ENV_PDFIUM).as_deref()),
+        pdfium: pdfium_section(root, manifest, pdf::env_override().as_deref()),
         server: ServerDto {
             running: rt.running,
             port: rt.port,

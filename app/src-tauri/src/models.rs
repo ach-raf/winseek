@@ -275,12 +275,8 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
         item: PlanItem {
             name: format!("PDF engine (pdfium {})", pd.build),
             bytes: Some(pd.size),
-            present: pdf::locate_dll_in(
-                std::env::var_os(pdf::ENV_PDFIUM).as_deref(),
-                Some(root),
-                manifest,
-            )
-            .is_some(),
+            present: pdf::locate_dll_in(pdf::env_override().as_deref(), Some(root), manifest)
+                .is_some(),
             optional: false,
             group: Group::Pdfium,
         },

@@ -132,16 +132,48 @@ impl Link {
     }
 }
 
+/// Whether this build honours `WINSEEK_APP`: debug builds only, so a release install always
+/// starts the `winseek-app.exe` next to itself and never an executable chosen by the environment.
+const DEV_ENV_OVERRIDES: bool = cfg!(debug_assertions);
+
+/// Pure gate for the dev override: the raw value is kept only when overrides are on.
+fn dev_override<T>(overrides_on: bool, raw: Option<T>) -> Option<T> {
+    if overrides_on {
+        raw
+    } else {
+        None
+    }
+}
+
+/// Where the app lives: the debug-only `WINSEEK_APP` override, else `winseek-app.exe` next to
+/// the MCP helper.
+fn app_path_with(
+    exe: &std::path::Path,
+    overrides_on: bool,
+    raw: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    match dev_override(overrides_on, raw) {
+        Some(p) => std::path::PathBuf::from(p),
+        None => exe.with_file_name("winseek-app.exe"),
+    }
+}
+
+fn app_path(exe: &std::path::Path) -> std::path::PathBuf {
+    let raw = if DEV_ENV_OVERRIDES {
+        std::env::var_os("WINSEEK_APP")
+    } else {
+        None
+    };
+    app_path_with(exe, DEV_ENV_OVERRIDES, raw)
+}
+
 /// Start the app in the tray. MCP clients often run servers in a kill-on-close job object, so
 /// the app must break away from it to outlive the client; when the job forbids breakaway we
 /// retry without it and say so (the app then closes with the client).
 fn start_app() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe().map_err(|e| format!("where am I: {e}"))?;
-    let app = match std::env::var_os("WINSEEK_APP") {
-        Some(p) => std::path::PathBuf::from(p),
-        None => exe.with_file_name("winseek-app.exe"),
-    };
+    let app = app_path(&exe);
     if !app.exists() {
         return Err("winseek-app.exe not found next to winseek-mcp.exe".into());
     }
@@ -234,6 +266,28 @@ mod tests {
             "second"
         );
         t2.join().unwrap();
+    }
+
+    #[test]
+    fn app_override_is_debug_only() {
+        use std::ffi::OsString;
+        use std::path::{Path, PathBuf};
+        let exe = Path::new(r"C:\Program Files\winseek\winseek-mcp.exe");
+        let raw = Some(OsString::from(r"D:\dev\winseek-app.exe"));
+        assert_eq!(
+            app_path_with(exe, true, raw.clone()),
+            PathBuf::from(r"D:\dev\winseek-app.exe")
+        );
+        assert_eq!(
+            app_path_with(exe, false, raw),
+            PathBuf::from(r"C:\Program Files\winseek\winseek-app.exe"),
+            "release builds never start an executable named by WINSEEK_APP"
+        );
+        assert_eq!(
+            app_path_with(exe, true, None),
+            PathBuf::from(r"C:\Program Files\winseek\winseek-app.exe")
+        );
+        assert_eq!(DEV_ENV_OVERRIDES, cfg!(debug_assertions));
     }
 
     #[test]

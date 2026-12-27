@@ -416,6 +416,30 @@ pub fn stored_processor_only(store: &Store) -> bool {
         .is_some_and(|s| s == "1")
 }
 
+/// Whether this build honours the dev-only environment overrides (`WINSEEK_PDFIUM`,
+/// `WINSEEK_FFMPEG`). Only debug builds do, so a release install never loads a DLL or runs an
+/// executable picked by a stray environment variable.
+pub const DEV_ENV_OVERRIDES: bool = cfg!(debug_assertions);
+
+/// Pure gate for a dev override: the raw value is kept only when overrides are on.
+pub fn dev_override<T>(overrides_on: bool, raw: Option<T>) -> Option<T> {
+    if overrides_on {
+        raw
+    } else {
+        None
+    }
+}
+
+/// A dev-only environment override: read in debug builds, always `None` in release builds.
+pub fn dev_env(name: &str) -> Option<std::ffi::OsString> {
+    if DEV_ENV_OVERRIDES {
+        dev_override(true, std::env::var_os(name))
+    } else {
+        let _ = name;
+        None
+    }
+}
+
 /// Size + mtime for the UI's date / size chips.
 fn stat(path: &str) -> (Option<u64>, Option<i64>) {
     match std::fs::metadata(path) {
@@ -3956,6 +3980,21 @@ mod tests {
         fn set_processor_only(&mut self, on: bool) {
             self.0.store(on, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn dev_env_overrides_are_debug_builds_only() {
+        assert_eq!(DEV_ENV_OVERRIDES, cfg!(debug_assertions));
+        assert_eq!(
+            dev_override(false, Some(r"C:\evil\pdfium.dll")),
+            None,
+            "release builds ignore WINSEEK_PDFIUM / WINSEEK_FFMPEG"
+        );
+        assert_eq!(
+            dev_override(true, Some(r"C:\dev\pdfium.dll")),
+            Some(r"C:\dev\pdfium.dll")
+        );
+        assert_eq!(dev_override::<&str>(true, None), None);
     }
 
     #[test]

@@ -10,7 +10,8 @@
 //! - Encrypted (password protected) documents report [`PdfError::Encrypted`].
 //!
 //! The DLL is pinned in the llama manifest (`pdfium`) and installed under
-//! `%LOCALAPPDATA%\winseek\pdfium\<build>\pdfium.dll`; `WINSEEK_PDFIUM` overrides the path (dev).
+//! `%LOCALAPPDATA%\winseek\pdfium\<build>\pdfium.dll`; `WINSEEK_PDFIUM` overrides the path in
+//! debug builds only.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -40,8 +41,14 @@ pub const RENDER_LONG_SIDE: u32 = 1024;
 /// glyphs, and the chunker never uses more than [`MAX_PAGE_TEXT_CHARS`] (~130 chunks) of them.
 pub const MAX_PAGE_TEXT_CHARS: usize = 200 * 1024;
 const JPEG_QUALITY: u8 = 88;
-/// Dev override: path to `pdfium.dll`.
+/// Dev override: path to `pdfium.dll` (debug builds only, see [`env_override`]).
 pub const ENV_PDFIUM: &str = "WINSEEK_PDFIUM";
+
+/// The `WINSEEK_PDFIUM` dev override: honoured in debug builds only, so a release install never
+/// loads a DLL chosen by the environment.
+pub fn env_override() -> Option<std::ffi::OsString> {
+    super::dev_env(ENV_PDFIUM)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PdfError {
@@ -83,7 +90,7 @@ pub fn locate_dll_in(
 /// [`locate_dll_in`] for the running app.
 pub fn locate_dll() -> Option<PathBuf> {
     locate_dll_in(
-        std::env::var_os(ENV_PDFIUM).as_deref(),
+        env_override().as_deref(),
         super::data_root().as_deref(),
         &Manifest::embedded(),
     )
