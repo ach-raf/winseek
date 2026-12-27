@@ -44,7 +44,23 @@ pub fn fold(s: &str) -> String {
     out
 }
 
-/// The words of a free-text query worth matching: folded, at least 2 characters, no duplicates.
+/// Words search does not look for (DigUp's `Searcher.stopwords`; the UI preview list in
+/// `previewLogic.ts` mirrors the same words). Dropped only when a content word remains, so a
+/// query made only of stopwords still marks something.
+const STOPWORDS: &[&str] = &[
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "and", "or", "my", "me", "that", "this",
+    "these", "those", "from", "about", "where", "what", "which", "who", "when", "is", "was", "are", "were", "be",
+    "it", "its", "some", "any", "find", "show", "file", "files", "photo", "photos", "picture", "image", "images",
+    "screenshot", "screenshots", "video", "videos", "pdf", "document", "documents", "recording",
+    // Bengali and Arabic
+    "এবং", "ও", "এই", "সেই", "একটি", "আমার", "থেকে", "জন্য", "সাথে", "মধ্যে", "কোথায়", "কোন", "কী", "কি", "যে",
+    "ছবি", "স্ক্রিনশট", "ভিডিও", "ফাইল", "পিডিএফ",
+    "في", "من", "على", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "التي", "الذي", "اين", "ما", "صورة", "صور",
+    "لقطة", "شاشة", "فيديو", "ملف", "مستند",
+];
+
+/// The words of a free-text query worth matching: folded, at least 2 characters, no duplicates;
+/// stopwords are dropped while a content word remains.
 pub fn query_terms(query: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in query.split(|c: char| !c.is_alphanumeric()) {
@@ -53,7 +69,16 @@ pub fn query_terms(query: &str) -> Vec<String> {
             out.push(f);
         }
     }
-    out
+    let kept: Vec<String> = out
+        .iter()
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .cloned()
+        .collect();
+    if kept.is_empty() {
+        out
+    } else {
+        kept
+    }
 }
 
 /// Remove `<...>` tags (parser tables are stored as HTML).
@@ -164,6 +189,29 @@ mod tests {
         );
         assert!(query_terms("a b").is_empty());
         assert!(query_terms("").is_empty());
+        // English stopwords are dropped while content words remain; all-stopword queries keep them.
+        assert_eq!(query_terms("find the invoice in the file"), ["invoice"]);
+        assert_eq!(query_terms("The café of IN at"), ["cafe"]);
+        assert_eq!(query_terms("of the in at"), ["of", "the", "in", "at"]);
+    }
+
+    #[test]
+    fn stopwords_do_not_match_boxes_when_content_terms_remain() {
+        let loc = r#"{"ocr":{"w":100,"h":100,"lines":[
+            {"t":"in the file","r":[0,0,50,10]},
+            {"t":"Invoice 7","r":[0,30,80,10]}]}}"#;
+        assert_eq!(
+            hit_boxes(Some(loc), "in the invoice").unwrap(),
+            vec![HitBox {
+                x: 0.0,
+                y: 0.3,
+                w: 0.8,
+                h: 0.1
+            }]
+        );
+        // Every term is a stopword: the fallback keeps them matching.
+        let only = r#"{"ocr":{"w":100,"h":100,"lines":[{"t":"in the","r":[0,0,50,10]}]}}"#;
+        assert_eq!(hit_boxes(Some(only), "in the").unwrap().len(), 1);
     }
 
     #[test]

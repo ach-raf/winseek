@@ -1,6 +1,21 @@
 // Pure helpers for the Space preview (no imports, so `node --test` can load this file).
 
-/** Words of the query worth highlighting in a file: no operators (`ext:`, `size:`), negations or wildcards. */
+/** Words search does not look for (DigUp's Searcher stopwords; `hitbox.rs` mirrors the same list).
+ *  Without this "in" or "the" gets highlighted everywhere; dropped only when a content word remains. */
+const STOPWORDS = new Set([
+  "a", "an", "the", "of", "in", "on", "at", "to", "for", "with", "and", "or", "my", "me", "that", "this",
+  "these", "those", "from", "about", "where", "what", "which", "who", "when", "is", "was", "are", "were", "be",
+  "it", "its", "some", "any", "find", "show", "file", "files", "photo", "photos", "picture", "image", "images",
+  "screenshot", "screenshots", "video", "videos", "pdf", "document", "documents", "recording",
+  // Bengali and Arabic
+  "এবং", "ও", "এই", "সেই", "একটি", "আমার", "থেকে", "জন্য", "সাথে", "মধ্যে", "কোথায়", "কোন", "কী", "কি", "যে",
+  "ছবি", "স্ক্রিনশট", "ভিডিও", "ফাইল", "পিডিএফ",
+  "في", "من", "على", "الى", "عن", "مع", "هذا", "هذه", "ذلك", "التي", "الذي", "اين", "ما", "صورة", "صور",
+  "لقطة", "شاشة", "فيديو", "ملف", "مستند",
+]);
+
+/** Words of the query worth highlighting in a file: no operators (`ext:`, `size:`), negations or
+ *  wildcards; stopwords are dropped when at least one content word remains. */
 export function previewTerms(query: string): string[] {
   const out: string[] = [];
   for (const raw of query.split(/\s+/)) {
@@ -9,7 +24,8 @@ export function previewTerms(query: string): string[] {
     if (t.length < 2 || t.includes(":")) continue;
     if (!out.some((x) => x.toLowerCase() === t.toLowerCase())) out.push(t);
   }
-  return out;
+  const kept = out.filter((t) => !STOPWORDS.has(t.toLowerCase()));
+  return kept.length > 0 ? kept : out;
 }
 
 /** Keep a PDF page number inside 1..pages (unknown count: at least 1). */

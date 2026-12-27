@@ -28,6 +28,12 @@ test("previewTerms drops operators, negations, wildcards", () => {
   assert.deepEqual(previewTerms("  "), []);
 });
 
+test("previewTerms drops English stopwords when content words remain", () => {
+  assert.deepEqual(previewTerms("find the invoice in the file"), ["invoice"]);
+  assert.deepEqual(previewTerms("photo of the cat"), ["cat"]);
+  assert.deepEqual(previewTerms("of the in at"), ["of", "the", "in", "at"], "all stopwords: keep them so something still marks");
+});
+
 test("isMarkdown picks the extensions that render formatted", () => {
   assert.equal(isMarkdown("md"), true);
   assert.equal(isMarkdown("markdown"), true);
