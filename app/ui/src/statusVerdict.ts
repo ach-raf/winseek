@@ -40,6 +40,7 @@ export function waitingText(t: StatusTier1): string {
 export function pausedText(r: PausedReason): string {
   return r === "user" ? "Paused by you"
     : r === "battery" ? "Paused on battery power. It resumes when you plug in."
+    : r === "hours" ? "Paused outside the set indexing hours. It resumes when they begin."
     : "Paused while a full-screen game or presentation runs. It resumes afterwards.";
 }
 

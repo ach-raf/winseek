@@ -21,7 +21,14 @@ export interface VolumeStatus {
 }
 export type ServiceState = "not_installed" | "stopped" | "starting" | "running" | "stopping" | "unknown";
 export type Tier1State = "models_missing" | "idle" | "indexing" | "paused" | "unavailable";
-export type PausedReason = "user" | "battery" | "fullscreen";
+export type PausedReason = "user" | "battery" | "fullscreen" | "hours";
+/** "Index only at set hours": `start`/`end` are minutes after midnight, across midnight when
+ *  `end` comes first; equal means all day. The hours are kept while `on` is false. */
+export interface IndexHours {
+  on: boolean;
+  start: number;
+  end: number;
+}
 /** Monotonic progress of the current indexing run: finished files (done + failed) out of the
  *  run's high-water total. Never goes backward within a run; reset by a rebuild / scope change. */
 export interface IndexProgress {
@@ -827,6 +834,10 @@ export interface Backend {
   getProcessorOnly(): Promise<boolean>;
   /** Saves and applies the processor-only setting; resolves to what was saved. */
   setProcessorOnly(on: boolean): Promise<boolean>;
+  /** "Index only at set hours": the saved switch and hours (minutes after midnight). */
+  getIndexHours(): Promise<IndexHours>;
+  /** Saves and applies at once; resolves to the normalized value saved (hours kept while off). */
+  setIndexHours(hours: IndexHours): Promise<IndexHours>;
   /** One PDF page (1-based) rendered about `width` px wide; PNG (or SVG in the mock) as a Blob. */
   previewPdfPage(path: string, page: number, width: number): Promise<Blob>;
   /** Where the query words sit on one PDF page's text layer (fractions 0-1), for hits with no stored boxes. */

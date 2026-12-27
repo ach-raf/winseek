@@ -60,7 +60,7 @@ use embedder::{EmbedError, Embedder, LlamaEmbedder, RuntimeInfo};
 use hitbox::HitBox;
 use parse_pass::{ParsePass, PARSE_LONG_SIDE};
 use parser::{LlamaParser, Parser};
-use policy::PauseReason;
+use policy::{IndexHours, PauseReason};
 use process::{Pass, Processor};
 use reranker::{LlamaReranker, NoReranker, Reranker};
 
@@ -78,6 +78,11 @@ const RECOVERY_INTERVAL: Duration = Duration::from_secs(600);
 pub const SETTING_PROFILE: &str = "profile";
 /// Store setting: `1` runs every embedding model on the processor (never the graphics card).
 pub const SETTING_PROCESSOR_ONLY: &str = "processor_only";
+/// Store setting: `1` restricts indexing to the saved hours below ("Index only at set hours").
+pub const SETTING_INDEX_HOURS_ON: &str = "index_hours_on";
+/// Store setting: start / end of the indexing hours, minutes after midnight (0..1439).
+pub const SETTING_INDEX_HOURS_START: &str = "index_hours_start";
+pub const SETTING_INDEX_HOURS_END: &str = "index_hours_end";
 /// Store setting: `0` switches the reranker off; absent / anything else = on (when installed).
 pub const SETTING_RERANK_ENABLED: &str = "rerank_enabled";
 /// Candidates handed to the reranker, overview and "Show all" alike: on the GPU 20 documents of
@@ -106,6 +111,8 @@ pub struct Tier1 {
     user_paused: AtomicBool,
     /// 0 = none, else a [`PauseReason`] code (battery / fullscreen) from the policy poller.
     auto_pause: AtomicU8,
+    /// Set while indexing is outside the saved hours ("Index only at set hours").
+    hours_paused: AtomicBool,
     /// Set by [`Tier1::kick`]; wakes the worker's models-missing / idle sleeps.
     wake: (Mutex<bool>, Condvar),
     state: AtomicU8,
@@ -428,6 +435,20 @@ pub fn stored_processor_only(store: &Store) -> bool {
         .is_some_and(|s| s == "1")
 }
 
+/// The saved "index only at set hours" setting (off, 01:00–07:00 when unset or unreadable).
+pub fn stored_index_hours(store: &Store) -> IndexHours {
+    let saving = |key: &str| store.get_setting(key).ok().flatten();
+    let on = saving(SETTING_INDEX_HOURS_ON).is_some_and(|s| s == "1");
+    let d = IndexHours::default();
+    let start = saving(SETTING_INDEX_HOURS_START)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(d.start);
+    let end = saving(SETTING_INDEX_HOURS_END)
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(d.end);
+    IndexHours::new(on, start, end)
+}
+
 /// Whether this build honours the dev-only environment overrides (`WINSEEK_PDFIUM`,
 /// `WINSEEK_FFMPEG`). Only debug builds do, so a release install never loads a DLL or runs an
 /// executable picked by a stray environment variable.
@@ -585,14 +606,16 @@ impl Tier1 {
             &store.get_ignore().unwrap_or_else(|_| default_ignore()),
         ));
         let index_code = store.get_index_code().unwrap_or(false);
+        let hours_paused = stored_index_hours(&store).blocks(policy::local_minute());
         Arc::new(Tier1 {
             store: Mutex::new(store),
             embedder: Mutex::new(embedder),
             parser: Mutex::new(parser),
             reranker: Mutex::new(Box::new(NoReranker)),
-            paused: AtomicBool::new(false),
+            paused: AtomicBool::new(hours_paused),
             user_paused: AtomicBool::new(false),
             auto_pause: AtomicU8::new(0),
+            hours_paused: AtomicBool::new(hours_paused),
             wake: (Mutex::new(false), Condvar::new()),
             state: AtomicU8::new(ST_IDLE),
             snap: RwLock::new(Snapshot {
@@ -884,6 +907,18 @@ impl Tier1 {
         self.recompute_pause();
     }
 
+    /// Outside the saved indexing hours. The policy poller refreshes it every poll and
+    /// [`set_index_hours`](Self::set_index_hours) applies it at once.
+    pub fn set_hours_paused(&self, p: bool) {
+        if self.hours_paused.swap(p, Ordering::SeqCst) == p {
+            return;
+        }
+        self.recompute_pause();
+        if !p && !self.paused.load(Ordering::SeqCst) {
+            self.kick(); // resuming inside the hours starts the next batch now
+        }
+    }
+
     fn recompute_pause(&self) {
         let paused = self.paused_reason().is_some();
         self.paused.store(paused, Ordering::SeqCst);
@@ -903,6 +938,7 @@ impl Tier1 {
         policy::combine(
             self.user_paused.load(Ordering::SeqCst),
             PauseReason::from_code(self.auto_pause.load(Ordering::SeqCst)),
+            self.hours_paused.load(Ordering::SeqCst),
         )
     }
 
@@ -1062,6 +1098,32 @@ impl Tier1 {
             .map_err(|e| e.to_string())?;
         lock(&self.embedder).set_processor_only(on);
         Ok(on)
+    }
+
+    /// "Index only at set hours" (Settings → Indexing): the saved switch and hours.
+    pub fn index_hours(&self) -> IndexHours {
+        stored_index_hours(&lock(&self.store))
+    }
+
+    /// Save "Index only at set hours" (the hours are kept while off) and apply it at once:
+    /// paused outside the hours, resumed inside them unless another reason pauses.
+    pub fn set_index_hours(&self, h: IndexHours) -> Result<IndexHours, String> {
+        let h = IndexHours::new(h.on, h.start, h.end);
+        let (start, end) = (h.start.to_string(), h.end.to_string());
+        {
+            let mut store = lock(&self.store);
+            store
+                .set_setting(SETTING_INDEX_HOURS_ON, Some(if h.on { "1" } else { "0" }))
+                .map_err(|e| e.to_string())?;
+            store
+                .set_setting(SETTING_INDEX_HOURS_START, Some(&start))
+                .map_err(|e| e.to_string())?;
+            store
+                .set_setting(SETTING_INDEX_HOURS_END, Some(&end))
+                .map_err(|e| e.to_string())?;
+        }
+        self.set_hours_paused(h.blocks(policy::local_minute()));
+        Ok(h)
     }
 
     /// "Extract text" for one image or PDF page (preview footer): the page is rendered at 1024 px, run
@@ -2442,6 +2504,23 @@ pub async fn set_processor_only(h: tauri::State<'_, Handle>, on: bool) -> Result
         .map_err(|e| e.to_string())?
 }
 
+/// "Index only at set hours": the saved switch and hours (minutes after midnight).
+#[tauri::command]
+pub async fn get_index_hours(h: tauri::State<'_, Handle>) -> Result<IndexHours, String> {
+    let t = h.get()?;
+    crate::commands::blocking(move || t.index_hours()).await
+}
+
+/// Save "Index only at set hours" and apply it at once. Returns what was saved.
+#[tauri::command]
+pub async fn set_index_hours(
+    h: tauri::State<'_, Handle>,
+    hours: IndexHours,
+) -> Result<IndexHours, String> {
+    let t = h.get()?;
+    crate::commands::blocking(move || t.set_index_hours(hours)).await?
+}
+
 #[tauri::command]
 pub async fn semantic_search(
     h: tauri::State<'_, Handle>,
@@ -3800,6 +3879,118 @@ mod tests {
             (t.status().state.as_str(), t.status().paused_reason),
             ("idle", None)
         );
+    }
+
+    #[test]
+    fn index_hours_defaults_and_unreadable_values() {
+        let mut store = Store::open_in_memory(&index_meta("test")).unwrap();
+        assert_eq!(
+            stored_index_hours(&store),
+            IndexHours {
+                on: false,
+                start: 60,
+                end: 420
+            }
+        );
+        store.set_setting(SETTING_INDEX_HOURS_ON, Some("1")).unwrap();
+        store
+            .set_setting(SETTING_INDEX_HOURS_START, Some("nope"))
+            .unwrap();
+        store
+            .set_setting(SETTING_INDEX_HOURS_END, Some("1500"))
+            .unwrap();
+        assert_eq!(
+            stored_index_hours(&store),
+            IndexHours {
+                on: true,
+                start: 60,
+                end: 60
+            }
+        );
+    }
+
+    #[test]
+    fn index_hours_setting_persists_and_holds_outside_the_hours() {
+        let t = tier(Box::new(Q), &[r"C:\Pics"]);
+        assert_eq!(
+            t.index_hours(),
+            IndexHours {
+                on: false,
+                start: 60,
+                end: 420
+            }
+        );
+        let minute = policy::local_minute();
+        // An hour-long window starting two hours from now is always outside the current hour.
+        let start = (minute + 120) % 1440;
+        let end = (start + 60) % 1440;
+        let saved = t.set_index_hours(IndexHours::new(true, start, end)).unwrap();
+        assert_eq!(saved, IndexHours { on: true, start, end });
+        assert_eq!(t.index_hours(), saved);
+        assert_eq!(
+            (t.status().state.as_str(), t.status().paused_reason),
+            ("paused", Some("hours"))
+        );
+        // Machine reasons outrank the hours hold; the user's pause outranks everything.
+        t.set_auto_pause(Some(PauseReason::Battery));
+        assert_eq!(t.status().paused_reason, Some("battery"));
+        t.set_paused(true);
+        assert_eq!(t.status().paused_reason, Some("user"));
+        t.set_paused(false);
+        assert_eq!(t.status().paused_reason, Some("battery"));
+        t.set_auto_pause(None);
+        assert_eq!(t.status().paused_reason, Some("hours"));
+        // Turning it off keeps the saved hours and resumes at once.
+        let off = t.set_index_hours(IndexHours::new(false, start, end)).unwrap();
+        assert_eq!(off, IndexHours { on: false, start, end });
+        assert_eq!(t.index_hours(), off);
+        assert!(!t.paused.load(Ordering::Relaxed));
+        assert_eq!(t.status().paused_reason, None);
+        let store = lock(&t.store);
+        assert_eq!(
+            store.get_setting(SETTING_INDEX_HOURS_ON).unwrap(),
+            Some("0".into())
+        );
+        assert_eq!(
+            store.get_setting(SETTING_INDEX_HOURS_START).unwrap(),
+            Some(start.to_string())
+        );
+        assert_eq!(
+            store.get_setting(SETTING_INDEX_HOURS_END).unwrap(),
+            Some(end.to_string())
+        );
+    }
+
+    #[test]
+    fn fresh_tier1_starts_paused_when_saved_hours_exclude_now() {
+        let mut store = Store::open_in_memory(&index_meta("test")).unwrap();
+        let minute = policy::local_minute();
+        let start = (minute + 120) % 1440;
+        let end = (start + 60) % 1440;
+        let (start_s, end_s) = (start.to_string(), end.to_string());
+        store.set_setting(SETTING_INDEX_HOURS_ON, Some("1")).unwrap();
+        store
+            .set_setting(SETTING_INDEX_HOURS_START, Some(&start_s))
+            .unwrap();
+        store
+            .set_setting(SETTING_INDEX_HOURS_END, Some(&end_s))
+            .unwrap();
+        let t = Tier1::new(
+            store,
+            Box::new(Q),
+            Box::new(parser::NoParser),
+            Scopes {
+                include: vec![r"C:\Pics".into()],
+                ..Default::default()
+            },
+        );
+        assert!(t.paused.load(Ordering::Relaxed));
+        assert_eq!(
+            (t.status().state.as_str(), t.status().paused_reason),
+            ("paused", Some("hours"))
+        );
+        t.set_index_hours(IndexHours::new(false, start, end)).unwrap();
+        assert!(!t.paused.load(Ordering::Relaxed));
     }
 
     #[test]

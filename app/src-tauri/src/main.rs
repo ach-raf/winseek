@@ -146,6 +146,8 @@ fn main() {
             tier1::set_profile,
             tier1::get_processor_only,
             tier1::set_processor_only,
+            tier1::get_index_hours,
+            tier1::set_index_hours,
             tier1::library::library_images,
             tier1::timeline::library_timeline_load,
             tier1::timeline::library_timeline_view,

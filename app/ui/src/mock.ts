@@ -1,12 +1,13 @@
 // Browser-preview backend (used when not running inside Tauri): mirrors the Rust
 // MockSource shapes so `npm run dev` in a normal browser shows a working popup.
 import { mockThumbStream } from "./mockThumbs";
+import { clampMinute, indexHoursBlocks } from "./indexHours";
 import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
 import { presetOf, type Behavior, type BehaviorState } from "./windowBehavior";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, ImportReport, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, ImportReport, IndexHours, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
 const EXTS: [string, number][] = [["jpg",1],["png",1],["heic",1],["pdf",2],["docx",2],["xlsx",2],["txt",2],["md",2],["pptx",2],["mp4",3],["mkv",3],["mp3",4],["flac",4],["wav",4],["zip",0],["exe",0],["rs",0],["py",0],["json",0],["log",0]];
@@ -170,6 +171,7 @@ let rerankWarmAt = 0; // when it was switched on (it "warms up" for a couple of 
 let lastParseAt: number | null = null; // when the parser server was last used (it unloads after IDLE_UNLOAD_S)
 let mockProfile: Profile = "balanced";
 let mockProcessorOnly = false;
+let mockIndexHours: IndexHours = { on: false, start: 60, end: 420 };
 let modelsInstalled = params.get("models") === "1";
 let autostart = true;
 /** The Settings row's update-progress listener, so ?update=1 can drive the download label. */
@@ -242,7 +244,9 @@ function t1Status(): Tier1Status {
   if (params.get("unavailable") === "1") {
     return { state: "unavailable", stats: null, progress: null, include: [], exclude: [], disabled: [], error: "open store: database is locked", paused_reason: null } as Tier1Status;
   }
-  const reason: PausedReason | null = userPaused ? "user" : params.get("battery") === "1" ? "battery" : params.get("fullscreen") === "1" ? "fullscreen" : null;
+  const d = new Date();
+  const nowMin = d.getHours() * 60 + d.getMinutes();
+  const reason: PausedReason | null = userPaused ? "user" : params.get("battery") === "1" ? "battery" : params.get("fullscreen") === "1" ? "fullscreen" : indexHoursBlocks(mockIndexHours, nowMin) ? "hours" : null;
   const now = performance.now();
   if (modelsInstalled && !reason) indexed = Math.min(T1_FILES, indexed + ((now - indexTick) / 1000) * T1_RATE);
   indexTick = now;
@@ -1236,6 +1240,12 @@ export const mockBackend: Backend = {
   async setProfile(profile) { await sleep(40); mockProfile = profile; return mockProfile; },
   async getProcessorOnly() { await sleep(15); return mockProcessorOnly; },
   async setProcessorOnly(on) { await sleep(30); mockProcessorOnly = on; return mockProcessorOnly; },
+  async getIndexHours() { await sleep(15); return { ...mockIndexHours }; },
+  async setIndexHours(hours) {
+    await sleep(30);
+    mockIndexHours = { on: hours.on, start: clampMinute(hours.start), end: clampMinute(hours.end) };
+    return { ...mockIndexHours };
+  },
   async previewPdfBoxes(path, page, query) {
     await sleep(30);
     const e = DB.find((x) => x.path === path);

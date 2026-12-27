@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use windows::core::w;
 use windows::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
@@ -15,6 +16,7 @@ use windows::Win32::System::Performance::{
     PDH_MORE_DATA,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUERY_USER_NOTIFICATION_STATE, QUNS_BUSY, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -25,11 +27,68 @@ use super::Tier1;
 
 pub const POLL: Duration = Duration::from_secs(10);
 
+/// "Index only at set hours" (Settings → Indexing): files are read only from `start` to `end`,
+/// minutes after midnight, across midnight when `end` comes first (e.g. 22:00–06:00). The same
+/// start and end mean all day. `on == false` keeps the hours saved but allows indexing any hour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexHours {
+    pub on: bool,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Default for IndexHours {
+    /// 01:00–07:00: the night, when a computer left on has nothing else to do.
+    fn default() -> IndexHours {
+        IndexHours {
+            on: false,
+            start: 60,
+            end: 420,
+        }
+    }
+}
+
+impl IndexHours {
+    pub fn new(on: bool, start: u32, end: u32) -> IndexHours {
+        IndexHours {
+            on,
+            start: start % 1440,
+            end: end % 1440,
+        }
+    }
+
+    /// Is `minute` (minutes after midnight) inside the set hours? Ignores `on`.
+    pub fn contains(&self, minute: u32) -> bool {
+        let (start, end, minute) = (self.start % 1440, self.end % 1440, minute % 1440);
+        if start == end {
+            true
+        } else if start < end {
+            (start..end).contains(&minute)
+        } else {
+            minute >= start || minute < end
+        }
+    }
+
+    /// Should indexing be held right now? Never when the setting is off.
+    pub fn blocks(&self, minute: u32) -> bool {
+        self.on && !self.contains(minute)
+    }
+}
+
+/// The current local time as minutes after midnight.
+pub fn local_minute() -> u32 {
+    // SAFETY: GetLocalTime fills a SYSTEMTIME by value with no pointers; it cannot fail.
+    let t = unsafe { GetLocalTime() };
+    u32::from(t.wHour) * 60 + u32::from(t.wMinute)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PauseReason {
     User,
     Battery,
     Fullscreen,
+    /// Outside the saved indexing hours (see [`IndexHours`]).
+    Hours,
 }
 
 impl PauseReason {
@@ -38,15 +97,18 @@ impl PauseReason {
             PauseReason::User => "user",
             PauseReason::Battery => "battery",
             PauseReason::Fullscreen => "fullscreen",
+            PauseReason::Hours => "hours",
         }
     }
 
-    /// Storage code for the automatic reasons (0 = none). `User` is kept in its own flag.
+    /// Storage code for the automatic reasons (0 = none). `User` and `Hours` have their own flags;
+    /// `Hours` still gets a code so it round-trips with `from_code`.
     pub fn code(self) -> u8 {
         match self {
             PauseReason::User => 0,
             PauseReason::Battery => 1,
             PauseReason::Fullscreen => 2,
+            PauseReason::Hours => 3,
         }
     }
 
@@ -54,6 +116,7 @@ impl PauseReason {
         match c {
             1 => Some(PauseReason::Battery),
             2 => Some(PauseReason::Fullscreen),
+            3 => Some(PauseReason::Hours),
             _ => None,
         }
     }
@@ -113,12 +176,21 @@ pub fn auto_reason(s: &Sample) -> Option<PauseReason> {
     }
 }
 
-/// Final reason reported to the UI: the user's pause wins over an automatic one.
-pub fn combine(user_paused: bool, auto: Option<PauseReason>) -> Option<PauseReason> {
+/// Final reason reported to the UI: the user's pause wins, then the machine's automatic reason
+/// (battery / full-screen), then the indexing-hours hold.
+pub fn combine(
+    user_paused: bool,
+    auto: Option<PauseReason>,
+    hours_paused: bool,
+) -> Option<PauseReason> {
     if user_paused {
         Some(PauseReason::User)
-    } else {
+    } else if auto.is_some() {
         auto
+    } else if hours_paused {
+        Some(PauseReason::Hours)
+    } else {
+        None
     }
 }
 
@@ -301,6 +373,8 @@ pub fn spawn(t: Arc<Tier1>) {
                 let s = sample(&mut gpu);
                 BORDERLESS_GAME.store(fullscreen_busy(&s), std::sync::atomic::Ordering::Relaxed);
                 t.set_auto_pause(auto_reason(&s));
+                let hours = t.index_hours();
+                t.set_hours_paused(hours.blocks(local_minute()));
                 std::thread::sleep(POLL);
             }
         });
@@ -412,23 +486,92 @@ mod tests {
     #[test]
     fn user_pause_wins() {
         assert_eq!(
-            combine(true, Some(PauseReason::Battery)),
+            combine(true, Some(PauseReason::Battery), false),
             Some(PauseReason::User)
         );
-        assert_eq!(combine(true, None), Some(PauseReason::User));
+        assert_eq!(combine(true, None, true), Some(PauseReason::User));
         assert_eq!(
-            combine(false, Some(PauseReason::Fullscreen)),
+            combine(false, Some(PauseReason::Fullscreen), true),
             Some(PauseReason::Fullscreen)
         );
-        assert_eq!(combine(false, None), None);
+        assert_eq!(
+            combine(false, None, true),
+            Some(PauseReason::Hours),
+            "the hours hold only when nothing else pauses"
+        );
+        assert_eq!(combine(false, None, false), None);
     }
 
     #[test]
     fn codes_round_trip() {
-        for r in [PauseReason::Battery, PauseReason::Fullscreen] {
+        for r in [
+            PauseReason::Battery,
+            PauseReason::Fullscreen,
+            PauseReason::Hours,
+        ] {
             assert_eq!(PauseReason::from_code(r.code()), Some(r));
         }
         assert_eq!(PauseReason::from_code(0), None);
         assert_eq!(PauseReason::User.as_str(), "user");
+        assert_eq!(PauseReason::Hours.as_str(), "hours");
+    }
+
+    #[test]
+    fn index_hours_schedule_wraps_and_equal_times_mean_all_day() {
+        let night = IndexHours {
+            on: true,
+            start: 60,
+            end: 420,
+        };
+        assert!(night.contains(60));
+        assert!(night.contains(419));
+        assert!(!night.contains(59));
+        assert!(!night.contains(420));
+        assert!(night.blocks(0) && !night.blocks(60) && !night.blocks(300));
+
+        let across = IndexHours {
+            on: true,
+            start: 22 * 60,
+            end: 6 * 60,
+        };
+        assert!(across.contains(22 * 60));
+        assert!(across.contains(23 * 60 + 59));
+        assert!(across.contains(0));
+        assert!(across.contains(5 * 60 + 59));
+        assert!(!across.contains(6 * 60));
+        assert!(!across.contains(12 * 60));
+
+        let all_day = IndexHours {
+            on: true,
+            start: 300,
+            end: 300,
+        };
+        for m in [0, 1, 299, 300, 1439] {
+            assert!(all_day.contains(m), "{m}");
+        }
+
+        let off = IndexHours {
+            on: false,
+            start: 60,
+            end: 420,
+        };
+        assert!(off.contains(60) && !off.contains(0));
+        assert!(!off.blocks(0) && !off.blocks(720), "off never holds indexing");
+        assert_eq!(
+            IndexHours::new(true, 1500, 3000),
+            IndexHours {
+                on: true,
+                start: 60,
+                end: 120
+            }
+        );
+        assert_eq!(
+            IndexHours::default(),
+            IndexHours {
+                on: false,
+                start: 60,
+                end: 420
+            }
+        );
     }
 }

@@ -24,6 +24,7 @@ pub fn pause_label(r: Option<PauseReason>) -> &'static str {
         Some(PauseReason::User) => "Resume indexing",
         Some(PauseReason::Battery) => "Indexing paused (on battery)",
         Some(PauseReason::Fullscreen) => "Indexing paused (full screen)",
+        Some(PauseReason::Hours) => "Indexing paused (outside set hours)",
     }
 }
 
@@ -224,6 +225,7 @@ mod tests {
         assert_eq!(pause_label(Some(PauseReason::User)), "Resume indexing");
         assert!(pause_label(Some(PauseReason::Battery)).contains("battery"));
         assert!(pause_label(Some(PauseReason::Fullscreen)).contains("full screen"));
+        assert!(pause_label(Some(PauseReason::Hours)).contains("outside set hours"));
     }
 
     #[test]

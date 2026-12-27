@@ -84,3 +84,10 @@ test("paused is a calm state, not a failure", () => {
   assert.equal(v.tone, "ok");
   assert.match(v.headline, /paused/);
 });
+
+test("paused outside set indexing hours explains when it resumes", () => {
+  const v = statusVerdict(page({ tier1: { state: "paused", paused_reason: "hours" } }));
+  assert.equal(v.tone, "ok");
+  assert.match(v.sub ?? "", /set indexing hours/);
+  assert.match(v.sub ?? "", /resumes/);
+});

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, DictProgress, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceCfg, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateCheck, UpdateProgress } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, DictProgress, Hotkeys, IgnoreList, IndexHours, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceCfg, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateCheck, UpdateProgress } from "./types";
 import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
 import { importNote, refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
@@ -9,6 +9,7 @@ import { fileName } from "./reasonText";
 import { eventToCombo } from "./hotkeyLogic";
 import { Folders } from "./Setup";
 import { pausedText, statusVerdict, waitingText } from "./statusVerdict";
+import { indexHoursText, parseTimeText, timeText } from "./indexHours";
 import { trapKey } from "./trap";
 import { matches } from "./keymap";
 import { SECTION_LABELS, searchSettings, type SettingEntry, type SettingsSection } from "./settingsNav";
@@ -159,6 +160,42 @@ function CodeToggle({ backend, onError }: { backend: Backend; onError: (e: unkno
     <Grp title="Source code">
       <Row id="code" title="Index source code" desc="Search inside code files by what they say. Files ignored by .gitignore are left out. Search them with the code: prefix, e.g. code: parse config; they never show up in other searches.">
         <Switch checked={!!on} disabled={on === null} onChange={change} label="Index source code" />
+      </Row>
+    </Grp>
+  );
+}
+
+/** "Index only at set hours": files are read only between the two times; search works all day.
+ *  What changed meanwhile is picked up when the hours begin, and the times are kept while off. */
+function IndexHoursToggle({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
+  const [hours, setHours] = useState<IndexHours | null>(null);
+  useEffect(() => { backend.getIndexHours().then(setHours).catch(onError); }, [backend, onError]);
+  const save = (next: IndexHours) => {
+    const before = hours;
+    setHours(next);
+    backend.setIndexHours(next).then(setHours).catch((e) => { setHours(before); onError(e); });
+  };
+  const h = hours ?? { on: false, start: 60, end: 420 };
+  const range = h.start === h.end ? "at any time"
+    : h.start < h.end ? `between ${timeText(h.start)} and ${timeText(h.end)}`
+    : `overnight, between ${timeText(h.start)} and ${timeText(h.end)}`;
+  return (
+    <Grp title="Indexing hours">
+      <Row id="index-hours" title="Index only at set hours"
+           desc={h.on
+             ? `Files are read ${range}. What changed meanwhile is picked up when they begin. Search works all day.`
+             : "Files are read only between the times you set, and what changed meanwhile is picked up when they begin. Search works all day."}>
+        <Switch checked={h.on} disabled={hours === null} onChange={(on) => save({ ...h, on })} label="Index only at set hours" />
+      </Row>
+      <Row id="index-hours-times" title="From and to"
+           desc={`${indexHoursText(h)}. The same start and end mean all day; an end earlier than the start runs overnight.`}>
+        <span className="gbtns">
+          <input type="time" className="gin sm" value={timeText(h.start)} disabled={hours === null} aria-label="Indexing starts at"
+                 onChange={(e) => { const m = parseTimeText(e.target.value); if (m !== null) save({ ...h, start: m }); }} />
+          <span>to</span>
+          <input type="time" className="gin sm" value={timeText(h.end)} disabled={hours === null} aria-label="Indexing ends at"
+                 onChange={(e) => { const m = parseTimeText(e.target.value); if (m !== null) save({ ...h, end: m }); }} />
+        </span>
       </Row>
     </Grp>
   );
@@ -1438,6 +1475,7 @@ export function Settings({ backend, t1, models, onFolders, onRemoveFolder, onExc
               <div data-setting="folders"><Folders t1={t1} onChange={onFolders} onRemove={onRemoveFolder} estimate={backend.tier1Estimate} /></div>
               <ExcludedFolders t1={t1} onExcluded={onExcluded} />
               <CodeToggle backend={backend} onError={onError} />
+            <IndexHoursToggle backend={backend} onError={onError} />
               <IgnoredNames backend={backend} onError={onError} />
             </>
           )}

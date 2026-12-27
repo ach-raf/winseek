@@ -1,6 +1,6 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
 import type { Behavior, BehaviorState } from "./windowBehavior";
-import type { Backend, Catalog, CleanupPreview, CleanupReport, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, ImportReport, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
+import type { Backend, Catalog, CleanupPreview, CleanupReport, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, ImportReport, IndexHours, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 interface TauriGlobal {
   core: {
@@ -99,6 +99,8 @@ function tauriBackend(t: TauriGlobal): Backend {
     setProfile: (profile) => inv<Profile>("set_profile", { profile }),
     getProcessorOnly: () => inv<boolean>("get_processor_only"),
     setProcessorOnly: (on) => inv<boolean>("set_processor_only", { on }),
+    getIndexHours: () => inv<IndexHours>("get_index_hours"),
+    setIndexHours: (hours) => inv<IndexHours>("set_index_hours", { hours }),
     previewPdfBoxes: (path, page, query) => inv<HitBox[]>("preview_pdf_boxes", { path, page, query }),
     previewPdfPage: async (path, page, width) => {
       // The command answers with raw bytes (an ArrayBuffer), not a JSON number array.
