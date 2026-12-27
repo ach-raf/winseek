@@ -1279,21 +1279,49 @@ fn item_texts(items: &[Item]) -> Vec<(u32, String)> {
         .collect()
 }
 
-/// The vectors a text-only file owes.
+/// Whether text is prose worth a meaning vector: at least a fifth of the non-space characters
+/// are letters, and at least four whitespace words contain a letter (DigUp `SearchText.hasProse`).
+/// A stub (`DEBUG=true`, a two-line .gitignore, a CSV header) would collapse toward the model's
+/// generic centre and win generic semantic queries; keyword search still indexes it.
+fn has_prose(text: &str) -> bool {
+    let mut letters = 0usize;
+    let mut others = 0usize;
+    for c in text.chars().filter(|c| !c.is_whitespace()) {
+        if c.is_alphabetic() {
+            letters += 1;
+        } else {
+            others += 1;
+        }
+    }
+    if letters == 0 || letters.saturating_mul(4) < others {
+        return false;
+    }
+    text.split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphabetic))
+        .take(4)
+        .count()
+        >= 4
+}
+
+/// The vectors a text-only file owes (stub text stays FTS-only and owes nothing).
 fn item_pending(items: &[Item]) -> Vec<PendingVec> {
     items
         .iter()
-        .map(|i| match i {
-            Item::Text { chunk, locator, .. } => PendingVec {
+        .filter_map(|i| match i {
+            Item::Text {
+                chunk,
+                text,
+                locator,
+            } => has_prose(text).then(|| PendingVec {
                 chunk: *chunk,
                 kind: VecKind::Text,
                 locator: Some(locator.clone()),
-            },
-            Item::Image { chunk, locator, .. } => PendingVec {
+            }),
+            Item::Image { chunk, locator, .. } => Some(PendingVec {
                 chunk: *chunk,
                 kind: VecKind::Image,
                 locator: Some(locator.clone()),
-            },
+            }),
         })
         .collect()
 }
@@ -1341,7 +1369,7 @@ fn embed_items(
                 chunk,
                 text,
                 locator,
-            } => Some((chunk, text, locator)),
+            } => has_prose(text).then_some((chunk, text, locator)),
             Item::Image { .. } => None,
         })
         .collect();
@@ -2267,7 +2295,7 @@ mod tests {
             &store,
             dir.path(),
             "a.txt",
-            b"findable words here",
+            b"findable words are here",
             1,
             "doc",
         );
@@ -2282,6 +2310,48 @@ mod tests {
             (1, 0)
         );
         assert_eq!(s.search_text("findable", 5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stub_text_is_keyword_searchable_but_has_no_vector() {
+        let (store, dir) = setup();
+        let (e, batches) = docs_embedder(false);
+        add_kind(
+            &store,
+            dir.path(),
+            ".gitignore",
+            b"DEBUG=true\nroot = true\n",
+            1,
+            "doc",
+        );
+        add_kind(
+            &store,
+            dir.path(),
+            "notes.txt",
+            b"Buy milk, eggs and bread tomorrow",
+            2,
+            "doc",
+        );
+        let mut p = Processor::default();
+        assert_eq!(
+            p.run_pass(&store, &e, &AtomicBool::new(false)).unwrap(),
+            Pass::Progress(2)
+        );
+        let s = store.lock().unwrap();
+        let st = s.stats().unwrap();
+        assert_eq!((st.done, st.pending, st.text_only), (2, 0, 0));
+        assert_eq!(st.vectors, 1, "only the prose chunk gets a vector");
+        assert_eq!(*batches.lock().unwrap(), [1], "stub never reaches the embedder");
+        assert_eq!(
+            s.search_text("DEBUG", 5).unwrap().len(),
+            1,
+            "keyword search still finds the stub"
+        );
+        let v = s
+            .search_vectors(&vec_of(b"doc"), 5, Some(VecKind::Text))
+            .unwrap();
+        assert_eq!(v.len(), 1);
+        assert!(v[0].path.ends_with("notes.txt"));
     }
 
     #[test]
@@ -2368,8 +2438,8 @@ mod tests {
     fn identical_documents_are_extracted_once() {
         let (store, dir) = setup();
         let (e, batches) = docs_embedder(false);
-        add_kind(&store, dir.path(), "a.txt", b"same words", 1, "doc");
-        add_kind(&store, dir.path(), "b.txt", b"same words", 2, "doc");
+        add_kind(&store, dir.path(), "a.txt", b"same words in both files", 1, "doc");
+        add_kind(&store, dir.path(), "b.txt", b"same words in both files", 2, "doc");
         let mut p = Processor::default();
         assert_eq!(
             p.run_pass(&store, &e, &AtomicBool::new(false)).unwrap(),
@@ -2391,7 +2461,7 @@ mod tests {
         let (fake, _c, images) = Fake::new();
         let e = emb(fake);
         add(&store, dir.path(), "a.png", &png(8, 8, 1), 1);
-        add_kind(&store, dir.path(), "n.txt", b"hello docs", 2, "doc");
+        add_kind(&store, dir.path(), "n.txt", b"hello docs for reading", 2, "doc");
         let mut p = Processor::default();
         assert_eq!(
             p.run_pass(&store, &e, &AtomicBool::new(false)).unwrap(),
@@ -2476,11 +2546,11 @@ mod tests {
             &[
                 Some("Quarterly invoice 4711 total due"),
                 None,
-                Some("Gardening tools chapter"),
+                Some("Gardening tools chapter for spring"),
             ],
         );
         add_kind(&store, dir.path(), "scan.pdf", &bytes, 1, "pdf");
-        let (ocr, calls) = fake_ocr(Some("Scanned receipt coffee"));
+        let (ocr, calls) = fake_ocr(Some("Scanned receipt for coffee purchase"));
         let mut p = Processor::with_ocr(ocr, None);
         p.pdf_runtime = test_runtime;
         assert_eq!(
@@ -2566,7 +2636,7 @@ mod tests {
     fn long_pdf_head_is_searchable_at_once_and_the_tail_follows_behind_everything() {
         let Some(rt) = pdfium() else { return };
         let (store, dir) = setup();
-        let words: Vec<String> = (1..=34).map(|n| format!("pagemarker{n:02}")).collect();
+        let words: Vec<String> = (1..=34).map(|n| format!("pagemarker{n:02} chapter notes continue")).collect();
         let pages: Vec<Option<&str>> = words.iter().map(|w| Some(w.as_str())).collect();
         add_kind(
             &store,
@@ -2762,7 +2832,7 @@ mod tests {
     fn pdfs_wait_for_pdfium_and_ask_for_it_while_other_files_go_on() {
         let (store, dir) = setup();
         add_kind(&store, dir.path(), "a.pdf", b"%PDF-1.4", 1, "pdf");
-        add_kind(&store, dir.path(), "n.txt", b"plain words", 2, "doc");
+        add_kind(&store, dir.path(), "n.txt", b"plain words in this file", 2, "doc");
         let asked = Arc::new(AtomicUsize::new(0));
         let a2 = asked.clone();
         let (ocr, _) = fake_ocr(None);
@@ -2818,7 +2888,7 @@ mod tests {
         let shot = png(8, 8, 5);
         add(&store, dir.path(), "Screenshot 1.png", &shot, 3);
         add(&store, dir.path(), "holiday.png", &png(8, 8, 6), 4); // plain image: waits for the image model
-        let (ocr, ocr_calls) = fake_ocr(Some("Invoice coffee screenshot"));
+        let (ocr, ocr_calls) = fake_ocr(Some("Invoice coffee screenshot from today"));
         let mut p = Processor::with_ocr(ocr, None);
         p.pdf_runtime = test_runtime;
         let paused = AtomicBool::new(false);
@@ -2942,11 +3012,11 @@ mod tests {
             &store,
             dir.path(),
             "a.txt",
-            b"findable alpha words",
+            b"findable alpha words today",
             1,
             "doc",
         );
-        let (ocr, _) = fake_ocr(Some("shot words"));
+        let (ocr, _) = fake_ocr(Some("shot words from invoice"));
         let mut p = Processor::with_ocr(ocr, None);
         let paused = AtomicBool::new(false);
         // the full pass finds the models gone: the text file is kept text-only
@@ -2987,8 +3057,8 @@ mod tests {
     fn upgrade_embed_failures_retry_then_finish_without_vectors() {
         let (store, dir) = setup();
         let ready = Arc::new(AtomicBool::new(true));
-        add_kind(&store, dir.path(), "a.txt", b"same words", 1, "doc");
-        add_kind(&store, dir.path(), "b.txt", b"same words", 2, "doc"); // identical content: one embedding, two files
+        add_kind(&store, dir.path(), "a.txt", b"same words in both files", 1, "doc");
+        add_kind(&store, dir.path(), "b.txt", b"same words in both files", 2, "doc"); // identical content: one embedding, two files
         let mut p = Processor::default();
         assert_eq!(
             p.run_fts_pass(&store, &AtomicBool::new(false)).unwrap(),
@@ -3024,7 +3094,7 @@ mod tests {
     #[test]
     fn pause_stops_fts_and_upgrade_passes() {
         let (store, dir) = setup();
-        add_kind(&store, dir.path(), "a.txt", b"hello there", 1, "doc");
+        add_kind(&store, dir.path(), "a.txt", b"hello there my friend", 1, "doc");
         let mut p = Processor::default();
         let paused = AtomicBool::new(true);
         assert_eq!(p.run_fts_pass(&store, &paused).unwrap(), Pass::Paused);
@@ -3131,7 +3201,7 @@ mod tests {
         let (store, dir) = setup();
         let bytes = make_pdf(rt, &[Some("Quarterly invoice 4711 total due"), None, None]);
         add_kind(&store, dir.path(), "scan.pdf", &bytes, 1, "pdf");
-        let (ocr, _) = fake_ocr(Some("Scanned receipt coffee"));
+        let (ocr, _) = fake_ocr(Some("Scanned receipt for coffee purchase"));
         let mut p = Processor::with_ocr(ocr, None);
         p.pdf_runtime = test_runtime;
         assert_eq!(
@@ -3210,7 +3280,7 @@ mod tests {
             Pass::Progress(1)
         );
         assert!(!p.has_index_work(&store), "done");
-        add_kind(&store, dir.path(), "a.txt", b"some words", 2, "doc");
+        add_kind(&store, dir.path(), "a.txt", b"some words in this file", 2, "doc");
         assert_eq!(
             p.run_fts_pass(&store, &AtomicBool::new(false)).unwrap(),
             Pass::Progress(1)
