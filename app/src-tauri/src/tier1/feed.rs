@@ -175,20 +175,21 @@ pub fn apply_ops(
     changed
 }
 
-/// Source edits come in bursts (save, format, build, git): the code index re-reads a file only
-/// once its folder has been quiet this long.
-pub const CODE_QUIET: Duration = Duration::from_secs(60);
+/// Edits come in bursts (save, format, build, git, a hot log/csv/image rewritten every few
+/// seconds): a changed file is re-read only once its path has been quiet this long. Without it
+/// every intermediate write reset the row to pending and re-ran extraction and embedding.
+pub const CHANGE_QUIET: Duration = Duration::from_secs(60);
 
-/// Per-path "quiet since" bookkeeping for code files. Pure: time is passed in.
+/// Per-path "quiet since" bookkeeping for changed files of every kind. Pure: time is passed in.
 #[derive(Debug, Default)]
-pub struct CodeDebounce {
+pub struct ChangeDebounce {
     due: std::collections::HashMap<String, std::time::Instant>,
 }
 
-impl CodeDebounce {
+impl ChangeDebounce {
     /// A change to `path` at `now`: (re)start its quiet period.
     pub fn touch(&mut self, path: &str, now: std::time::Instant) {
-        self.due.insert(path.to_lowercase(), now + CODE_QUIET);
+        self.due.insert(path.to_lowercase(), now + CHANGE_QUIET);
     }
     pub fn cancel(&mut self, path: &str) {
         self.due.remove(&path.to_lowercase());
@@ -196,6 +197,23 @@ impl CodeDebounce {
     pub fn cancel_under(&mut self, dir: &str) {
         let d = format!("{}\\", dir.trim_end_matches('\\').to_lowercase());
         self.due.retain(|p, _| !p.starts_with(&d));
+    }
+    /// A folder renamed: held re-reads under `old` move to the same relative path under `new`.
+    pub fn rename_under(&mut self, old: &str, new: &str) {
+        let old_prefix = format!("{}\\", old.trim_end_matches('\\').to_lowercase());
+        let new_root = new.trim_end_matches('\\');
+        let mut moved = Vec::new();
+        self.due.retain(|p, due| {
+            if let Some(rest) = p.strip_prefix(&old_prefix) {
+                moved.push((format!("{new_root}\\{rest}").to_lowercase(), *due));
+                false
+            } else {
+                true
+            }
+        });
+        for (p, due) in moved {
+            self.due.insert(p, due);
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.due.is_empty()
@@ -215,18 +233,15 @@ impl CodeDebounce {
     }
 }
 
-/// Split `ops` into the ones to apply now and code upserts to hold back; removals and renames
-/// cancel the held path. `is_code` says whether a path belongs to the code index.
-pub fn defer_code(
-    ops: Vec<StoreOp>,
-    is_code: &dyn Fn(&str) -> bool,
-    deb: &mut CodeDebounce,
-    now: std::time::Instant,
-) -> Vec<StoreOp> {
+/// Split `ops` into what to apply now and upserts to hold back until the path is quiet. Every
+/// upsert is held (code, documents, images, media — any file can be rewritten in a hot loop);
+/// removals apply at once and cancel the held path; renames apply at once and move the held
+/// re-read to the new path (for a folder rename, to the new folder).
+pub fn defer_changes(ops: Vec<StoreOp>, deb: &mut ChangeDebounce, now: std::time::Instant) -> Vec<StoreOp> {
     let mut now_ops = Vec::new();
     for op in ops {
         match &op {
-            StoreOp::Upsert { path } if is_code(path) => deb.touch(path, now),
+            StoreOp::Upsert { path } => deb.touch(path, now),
             StoreOp::RemovePath { path } => {
                 deb.cancel(path);
                 now_ops.push(op);
@@ -235,13 +250,16 @@ pub fn defer_code(
                 deb.cancel_under(path);
                 now_ops.push(op);
             }
-            StoreOp::RenamePath { old, new } if is_code(new) => {
+            StoreOp::RenamePath { old, new } => {
                 // the row moves now, the re-read waits for quiet
                 deb.cancel(old);
                 deb.touch(new, now);
                 now_ops.push(op);
             }
-            _ => now_ops.push(op),
+            StoreOp::RenameUnder { old, new } => {
+                deb.rename_under(old, new);
+                now_ops.push(op);
+            }
         }
     }
     now_ops
@@ -260,7 +278,7 @@ pub fn next_backoff(cur: Duration) -> Duration {
 pub fn run(t: Arc<Tier1>) {
     super::lower_thread_priority();
     let mut backoff = BACKOFF_START;
-    let mut held = CodeDebounce::default();
+    let mut held = ChangeDebounce::default();
     loop {
         let snap = t.snapshot();
         let (scopes, gen) = (&snap.scopes, snap.gen);
@@ -321,10 +339,7 @@ pub fn run(t: Arc<Tier1>) {
                         old_path.as_deref(),
                         is_dir,
                     );
-                    let is_code = |p: &str| {
-                        kind_in(p, true, guard::in_code_project_in(scopes, p)) == Some(KIND_CODE)
-                    };
-                    let ops = defer_code(ops, &is_code, &mut held, std::time::Instant::now());
+                    let ops = defer_changes(ops, &mut held, std::time::Instant::now());
                     if !ops.is_empty() {
                         t.apply_ops(&ops);
                     }
@@ -348,6 +363,20 @@ pub fn run(t: Arc<Tier1>) {
             }
         }
     }
+}
+
+/// Read a change's file identity the way the crawl would: skip directories, reparse points,
+/// hidden+system entries, cloud placeholders, and anything inside a directory the crawl never
+/// enters. A change the crawl would not read never reaches the store.
+pub fn probe_change(scopes: &Scopes, path: &str) -> io::Result<FileInfo> {
+    if guard::under_skipped_dir(scopes, path) {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    let i = file_info(Path::new(path))?;
+    if skip_attrs(i.attrs) || guard::is_cloud_only(i.attrs) || i.attrs & ATTR_DIRECTORY != 0 {
+        return Err(io::Error::from(io::ErrorKind::Unsupported));
+    }
+    Ok(i)
 }
 
 /// Real-world probe + recrawl wiring used by [`Tier1::apply_ops`].
@@ -376,14 +405,9 @@ pub fn real_apply(t: &Tier1, ops: &[StoreOp]) -> usize {
     let mut store = t.store.lock().unwrap_or_else(|e| e.into_inner());
     // Recrawl locks the store itself; run the store ops first, then the deferred crawls.
     let mut deferred: Vec<String> = Vec::new();
-    // Same exclusions as the crawler: no reparse points (cloud placeholders), hidden+system or directories.
-    let probe = |p: &str| -> io::Result<FileInfo> {
-        let i = file_info(Path::new(p))?;
-        if skip_attrs(i.attrs) || i.attrs & ATTR_DIRECTORY != 0 {
-            return Err(io::Error::from(io::ErrorKind::Unsupported));
-        }
-        Ok(i)
-    };
+    // Same exclusions as the crawler (skip_attrs, cloud placeholders, skipped ancestor dirs,
+    // directories).
+    let probe = |p: &str| -> io::Result<FileInfo> { probe_change(&snap.scopes, p) };
     let n = apply_ops(&mut store, &snap.scopes, ops, &probe, &mut |d| {
         deferred.push(d.to_string())
     });
@@ -787,74 +811,151 @@ mod tests {
     }
 
     #[test]
-    fn code_edits_wait_for_a_quiet_minute_and_removals_cancel_them() {
+    fn edits_of_every_kind_wait_for_a_quiet_minute_and_removals_cancel_them() {
         use std::time::Instant;
         let t0 = Instant::now();
-        let is_code = |p: &str| p.ends_with(".rs");
-        let mut deb = CodeDebounce::default();
+        let mut deb = ChangeDebounce::default();
         let up = |p: &str| StoreOp::Upsert { path: p.into() };
-        // a burst of saves: code is held, documents go through at once
-        let now_ops = defer_code(
-            vec![up(r"C:\p\a.rs"), up(r"C:\p\n.docx")],
-            &is_code,
+        // A burst of saves: code, documents and images are all held.
+        let now_ops = defer_changes(
+            vec![up(r"C:\p\a.rs"), up(r"C:\p\n.docx"), up(r"C:\p\photo.jpg")],
             &mut deb,
             t0,
         );
-        assert_eq!(now_ops, [up(r"C:\p\n.docx")]);
+        assert!(
+            now_ops.is_empty(),
+            "every upsert waits for its path to be quiet"
+        );
         assert!(deb
-            .take_due(t0 + CODE_QUIET - Duration::from_secs(1))
+            .take_due(t0 + CHANGE_QUIET - Duration::from_secs(1))
             .is_empty());
-        // another save restarts the clock
-        defer_code(
-            vec![up(r"C:\P\A.rs")],
-            &is_code,
+        // A second save to the document restarts only its clock.
+        defer_changes(
+            vec![up(r"C:\P\N.DOCX")],
             &mut deb,
             t0 + Duration::from_secs(50),
         );
-        assert!(
-            deb.take_due(t0 + CODE_QUIET + Duration::from_secs(5))
-                .is_empty(),
-            "quiet period restarted"
-        );
+        let mut due = deb.take_due(t0 + CHANGE_QUIET);
+        due.sort();
+        assert_eq!(due, [r"c:\p\a.rs", r"c:\p\photo.jpg"]);
         assert_eq!(
-            deb.take_due(t0 + Duration::from_secs(50) + CODE_QUIET),
-            [r"c:\p\a.rs"]
+            deb.take_due(t0 + Duration::from_secs(50) + CHANGE_QUIET),
+            [r"c:\p\n.docx"]
         );
         assert!(deb.is_empty());
-        // deleting (or moving away) a held file drops it; folders too
-        defer_code(
-            vec![up(r"C:\p\b.rs"), up(r"C:\p\sub\c.rs")],
-            &is_code,
+        // Deleting (or moving away) a held file drops it; folders too.
+        defer_changes(
+            vec![up(r"C:\p\b.jpg"), up(r"C:\p\sub\c.txt")],
             &mut deb,
             t0,
         );
-        let ops = defer_code(
+        let ops = defer_changes(
             vec![
                 StoreOp::RemovePath {
-                    path: r"C:\p\b.rs".into(),
+                    path: r"C:\p\b.jpg".into(),
                 },
                 StoreOp::RemoveUnder {
                     path: r"C:\p\sub".into(),
                 },
             ],
-            &is_code,
             &mut deb,
             t0,
         );
-        assert_eq!(ops.len(), 2);
+        assert_eq!(ops.len(), 2, "removals are never delayed");
         assert!(deb.is_empty());
-        // a rename moves the row now and re-reads later
-        let ops = defer_code(
+        // A rename applies now, cancels the old held path and holds a re-read of the new one.
+        defer_changes(vec![up(r"C:\p\x.jpg")], &mut deb, t0);
+        let ops = defer_changes(
             vec![StoreOp::RenamePath {
-                old: r"C:\p\x.rs".into(),
-                new: r"C:\p\y.rs".into(),
+                old: r"C:\p\x.jpg".into(),
+                new: r"C:\p\y.jpg".into(),
             }],
-            &is_code,
+            &mut deb,
+            t0,
+        );
+        assert_eq!(ops.len(), 1, "the rename itself applies now");
+        assert_eq!(deb.take_due(t0 + CHANGE_QUIET), [r"c:\p\y.jpg"]);
+        // A folder rename moves held upserts to the new folder instead of dropping them.
+        defer_changes(
+            vec![up(r"C:\p\old\a.jpg"), up(r"C:\p\other\b.jpg")],
+            &mut deb,
+            t0,
+        );
+        let ops = defer_changes(
+            vec![StoreOp::RenameUnder {
+                old: r"C:\p\old".into(),
+                new: r"C:\p\new".into(),
+            }],
             &mut deb,
             t0,
         );
         assert_eq!(ops.len(), 1);
-        assert_eq!(deb.take_due(t0 + CODE_QUIET), [r"c:\p\y.rs"]);
+        let mut due = deb.take_due(t0 + CHANGE_QUIET);
+        due.sort();
+        assert_eq!(due, [r"c:\p\new\a.jpg", r"c:\p\other\b.jpg"]);
+    }
+
+    #[test]
+    fn feed_probe_skips_files_the_crawl_would_not_read() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_OFFLINE, FILE_FLAGS_AND_ATTRIBUTES,
+        };
+        fn set_attrs(p: &std::path::Path, attrs: u32) {
+            let wide: Vec<u16> = p
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let r = unsafe {
+                SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs))
+            };
+            assert!(r.is_ok(), "SetFileAttributesW({attrs:#x}): {r:?}");
+        }
+        let d = crate::tier1::test_tmp();
+        let root = d.path();
+        let scopes = Scopes {
+            include: vec![root.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let normal = root.join("normal.txt");
+        std::fs::write(&normal, b"hello").unwrap();
+        assert!(probe_change(&scopes, &normal.to_string_lossy()).is_ok());
+        // A hidden+system file is skipped like the crawler skips it.
+        let hidden = root.join("hidden.txt");
+        std::fs::write(&hidden, b"x").unwrap();
+        let hs = crate::tier1::identity::ATTR_HIDDEN | crate::tier1::identity::ATTR_SYSTEM;
+        set_attrs(&hidden, hs);
+        assert!(probe_change(&scopes, &hidden.to_string_lossy()).is_err());
+        // A file inside a hidden+system folder is skipped too (the crawl never enters it).
+        let dir = root.join("secretdir");
+        let inner = dir.join("inside.txt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&inner, b"x").unwrap();
+        set_attrs(&dir, hs);
+        assert!(probe_change(&scopes, &inner.to_string_lossy()).is_err());
+        // Cloud placeholders are skipped before any read.
+        let cloud = root.join("cloud.txt");
+        std::fs::write(&cloud, b"x").unwrap();
+        let cur = {
+            use std::os::windows::fs::MetadataExt;
+            std::fs::metadata(&cloud).unwrap().file_attributes()
+        };
+        set_attrs(&cloud, cur | FILE_ATTRIBUTE_OFFLINE.0);
+        assert!(probe_change(&scopes, &cloud.to_string_lossy()).is_err());
+        // A directory itself is never a file change.
+        assert!(probe_change(&scopes, &dir.to_string_lossy()).is_err());
+        // A normal file in a normal subfolder still probes fine.
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let ok_sub = sub.join("more.txt");
+        std::fs::write(&ok_sub, b"x").unwrap();
+        assert!(probe_change(&scopes, &ok_sub.to_string_lossy()).is_ok());
+        // Reset attributes so cleanup does not have to fight them.
+        set_attrs(&hidden, 0x80);
+        set_attrs(&dir, 0x10);
+        set_attrs(&cloud, cur);
     }
 
     #[test]

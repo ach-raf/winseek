@@ -441,6 +441,41 @@ pub fn in_code_project_in(scopes: &winseek_store::Scopes, path: &str) -> bool {
         .any(|root| project_root_below(root, path))
 }
 
+/// True when `path` sits under a directory strictly below its include root that the crawler
+/// would skip: a reparse point, a hidden+system folder, or a cloud-only placeholder. The chosen
+/// root itself is not checked, matching the crawl (which only inspects entries below the root).
+pub fn under_skipped_dir(scopes: &winseek_store::Scopes, path: &str) -> bool {
+    use super::identity::{ATTR_HIDDEN, ATTR_REPARSE_POINT, ATTR_SYSTEM};
+    use std::os::windows::fs::MetadataExt;
+    let path_norm = norm_cmp_path(path);
+    let Some(root) = scopes
+        .include
+        .iter()
+        .map(|r| norm_cmp_path(r))
+        .filter(|r| under_cmp(r, &path_norm))
+        .max_by_key(String::len)
+    else {
+        return false;
+    };
+    let mut dir = Path::new(path).parent();
+    while let Some(d) = dir {
+        let d_norm = norm_cmp_path(&d.to_string_lossy());
+        if d_norm == root || !under_cmp(&root, &d_norm) {
+            break;
+        }
+        if let Ok(md) = std::fs::symlink_metadata(d) {
+            let attrs = md.file_attributes();
+            let reparse = attrs & ATTR_REPARSE_POINT != 0;
+            let hidden_system = attrs & (ATTR_HIDDEN | ATTR_SYSTEM) == (ATTR_HIDDEN | ATTR_SYSTEM);
+            if reparse || hidden_system || is_cloud_only(attrs) {
+                return true;
+            }
+        }
+        dir = d.parent();
+    }
+    false
+}
+
 const VENDORED_DIRS: &[&str] = &[
     "vendor",
     "third_party",
