@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { Models } from "./hooks";
 import type { FolderEstimate, ModelsPlan, Tier1Status } from "./types";
-import { estimateText } from "./estimateLogic";
+import { checkFolders, estimateText, rootsCheckText, type RootsCheck } from "./estimateLogic";
 import { formatSize } from "./format";
 import { pausedText } from "./statusVerdict";
 import { trapKey } from "./trap";
@@ -28,18 +28,33 @@ function Bar({ value, label }: { value: number | null; label: string }) {
 
 type Pending = { path: string; est: FolderEstimate | null; err: string | null };
 
-/** `estimate` measures a folder on this PC before it is added; without it a typed folder is added at once. */
-export function Folders({ t1, onChange, onRemove, estimate }: {
+/** `estimate` measures a folder on this PC before it is added; without it a typed folder is added at once.
+ *  `checkOnOpen` also measures the folders already listed when the component mounts (Setup opens). */
+export function Folders({ t1, onChange, onRemove, estimate, checkOnOpen = false }: {
   t1: Tier1Status | null; onChange: (include: string[]) => void; onRemove: (path: string) => void;
   estimate?: (path: string) => Promise<FolderEstimate>;
+  checkOnOpen?: boolean;
 }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [known, setKnown] = useState<string[]>([]);
   const [text, setText] = useState("");
+  const [rootsCheck, setRootsCheck] = useState<RootsCheck | null>(null);
   // Removal forgets what was indexed, so it asks first (the shared "are you sure" dialog).
   const rmConfirm = useConfirm();
   const include = t1?.include ?? [];
   const disabled = t1?.disabled ?? [];
+  const includeKey = include.join("|");
+  useEffect(() => {
+    if (!checkOnOpen || !estimate) return;
+    if (include.length === 0) {
+      setRootsCheck(null);
+      return;
+    }
+    let alive = true;
+    // One folder at a time, so the disk is not hammered; a closed Setup stops the walk.
+    void checkFolders(include, estimate, (s) => { if (alive) setRootsCheck(s); }, () => !alive);
+    return () => { alive = false; };
+  }, [checkOnOpen, Boolean(estimate), includeKey]); // eslint-disable-line react-hooks/exhaustive-deps
   // Every folder the app knows: checked roots plus the unchecked ones — the unchecked live on
   // in the backend's persisted `disabled` list, so they stay in this list across restarts.
   // Unchecking keeps the entry; the × button (remove) drops it from both lists.
@@ -64,6 +79,7 @@ export function Folders({ t1, onChange, onRemove, estimate }: {
       .catch((e) => setPending((c) => (c && c.path === p ? { path: p, est: null, err: String(e) } : c)));
   };
   const confirm = () => { if (pending) onChange([...include, pending.path]); setPending(null); };
+  const checkNote = rootsCheck ? rootsCheckText(rootsCheck) : null;
   // Removal is final (the backend forgets the folder's indexed files), unlike unchecking,
   // which keeps both the entry and the data for a quick re-check — hence the ask.
   const remove = (p: string) => {
@@ -83,6 +99,7 @@ export function Folders({ t1, onChange, onRemove, estimate }: {
                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); e.stopPropagation(); add(); } }} />
         <button className="gbtn" onClick={add} disabled={!text.trim()}>Add</button>
       </div>
+      {checkNote && <div className="idx-note" role="status">{checkNote}</div>}
       {pending && (
         <div className="grow stack" role="group" aria-label={`Add ${pending.path}?`}>
           <div className="idx-line"><b className="fpath" title={pending.path}>{pending.path}</b></div>
@@ -205,7 +222,7 @@ export function Setup({ t1, models, indexed, onFolders, onRemoveFolder, onPause,
       {doneList}
 
       <div className={phase === "choose" || phase === "interrupted" || phase === "loading" ? "setup-cols" : undefined}>
-      {(phase === "choose" || phase === "interrupted" || phase === "loading") && <Folders t1={t1} onChange={onFolders} onRemove={onRemoveFolder} estimate={estimate} />}
+      {(phase === "choose" || phase === "interrupted" || phase === "loading") && <Folders t1={t1} onChange={onFolders} onRemove={onRemoveFolder} estimate={estimate} checkOnOpen />}
 
       {phase === "loading" && <div className="vols"><Bar value={null} label="Detecting your GPU" /><span className="muted">Detecting your GPU…</span></div>}
 
