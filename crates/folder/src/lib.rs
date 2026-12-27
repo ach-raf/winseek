@@ -18,6 +18,7 @@
 
 mod sys;
 
+pub mod cache;
 pub mod device;
 pub mod notify;
 pub mod stat;
@@ -26,6 +27,7 @@ pub mod walk;
 pub mod walk_ids;
 pub mod watch;
 
+pub use cache::{is_cache_dir, is_cache_tag, CACHEDIR_SIGNATURE};
 pub use device::{watch_handle, watch_volume_interfaces, HandleEvent, Registration};
 pub use notify::{
     parse_notify, NotifyError, NotifyPairer, PathEvent, FILE_ACTION_ADDED, FILE_ACTION_MODIFIED,

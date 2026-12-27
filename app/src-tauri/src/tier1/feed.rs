@@ -959,6 +959,37 @@ mod tests {
     }
 
     #[test]
+    fn feed_probe_skips_cache_directories_with_a_valid_tag() {
+        let d = crate::tier1::test_tmp();
+        let root = d.path();
+        let scopes = Scopes {
+            include: vec![root.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let mut sig = winseek_folder::CACHEDIR_SIGNATURE.to_vec();
+        sig.extend_from_slice(b"\n# cache\n");
+        let cache = root.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("CACHEDIR.TAG"), &sig).unwrap();
+        let inside = cache.join("a.txt");
+        std::fs::write(&inside, b"x").unwrap();
+        assert!(probe_change(&scopes, &inside.to_string_lossy()).is_err());
+        // An ordinary (non-signature) CACHEDIR.TAG does not hide its folder.
+        let ordinary = root.join("ordinary");
+        std::fs::create_dir_all(&ordinary).unwrap();
+        std::fs::write(ordinary.join("CACHEDIR.TAG"), b"not a cache tag").unwrap();
+        let kept = ordinary.join("b.txt");
+        std::fs::write(&kept, b"x").unwrap();
+        assert!(probe_change(&scopes, &kept.to_string_lossy()).is_ok());
+        // A chosen root that is itself a cache directory is hidden too.
+        let root_scopes = Scopes {
+            include: vec![cache.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        assert!(probe_change(&root_scopes, &inside.to_string_lossy()).is_err());
+    }
+
+    #[test]
     fn backoff_doubles_and_caps() {
         let mut b = BACKOFF_START;
         let mut seq = vec![];

@@ -238,6 +238,10 @@ fn crawl_roots(
         if stop() {
             break;
         }
+        // A directory tagged with a valid CACHEDIR.TAG is cache: skip it and its whole subtree.
+        if winseek_folder::is_cache_dir(&dir) {
+            continue;
+        }
         let chain = if index_code {
             parent_chain.descend(&dir)
         } else {
@@ -377,7 +381,8 @@ pub fn purge_stale(
         let in_project = *project
             .entry(dir.clone())
             .or_insert_with(|| guard::in_code_project_in(scopes, path));
-        let mut drop_it = !in_scope_with(scopes, ignore, path)
+        let mut drop_it = guard::under_cache_dir(scopes, path)
+            || !in_scope_with(scopes, ignore, path)
             || (kind != KIND_CODE && kind_in(path, index_code, in_project).is_none());
         if !drop_it && kind == KIND_IMAGE && per_dir[&dir] >= 20 && !roots.contains(&dir) {
             drop_it = *dataset
@@ -509,6 +514,67 @@ mod tests {
         // re-crawl is idempotent
         crawl(&s, &scopes, &Ignore::defaults(), false, &|| false);
         assert_eq!(s.lock().unwrap().stats().unwrap().files, 4);
+    }
+
+    #[test]
+    fn crawl_and_purge_skip_directories_with_a_valid_cache_tag() {
+        let d = crate::tier1::test_tmp();
+        let r = d.path();
+        let put = |rel: &str, body: &[u8]| {
+            let p = r.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        };
+        let mut sig = winseek_folder::CACHEDIR_SIGNATURE.to_vec();
+        sig.extend_from_slice(b"\n# cache\n");
+        put(r"a.jpg", b"x");
+        put(r"cache\blob.jpg", b"x");
+        put(r"cache\sub\deep.jpg", b"x");
+        put(r"cache\CACHEDIR.TAG", &sig);
+        put(r"ordinary\b.jpg", b"x");
+        put(r"ordinary\CACHEDIR.TAG", b"not a cache tag");
+        let scopes = Scopes {
+            include: vec![r.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let s = store();
+        let st = crawl(&s, &scopes, &Ignore::defaults(), false, &|| false);
+        let got: Vec<String> = paths(&s)
+            .into_iter()
+            .map(|p| p.strip_prefix(&*r.to_string_lossy()).unwrap().to_string())
+            .collect();
+        assert_eq!(got, [r"\a.jpg", r"\ordinary\b.jpg"], "{st:?}");
+
+        // A chosen root that is itself a cache directory is not crawled.
+        let root = crate::tier1::test_tmp();
+        fs::write(root.path().join("CACHEDIR.TAG"), &sig).unwrap();
+        fs::write(root.path().join("x.jpg"), b"x").unwrap();
+        let root_scopes = Scopes {
+            include: vec![root.path().to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let rs = store();
+        let st = crawl(&rs, &root_scopes, &Ignore::defaults(), false, &|| false);
+        assert_eq!(st.upserted, 0);
+        assert!(paths(&rs).is_empty());
+
+        // Rows already indexed before the tag appeared are removed by the stale purge.
+        let old = crate::tier1::test_tmp();
+        let or = old.path();
+        fs::create_dir_all(or.join("cache")).unwrap();
+        fs::write(or.join("cache").join("old.jpg"), b"x").unwrap();
+        let oscopes = Scopes {
+            include: vec![or.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let os = store();
+        assert_eq!(
+            crawl(&os, &oscopes, &Ignore::defaults(), false, &|| false).upserted,
+            1
+        );
+        fs::write(or.join("cache").join("CACHEDIR.TAG"), &sig).unwrap();
+        assert_eq!(purge_stale(&os, &oscopes, &Ignore::defaults(), false), 1);
+        assert!(paths(&os).is_empty());
     }
 
     #[test]

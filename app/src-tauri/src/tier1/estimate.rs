@@ -169,6 +169,10 @@ fn walk(
     )];
     let mut seen = 0u32;
     while let Some((dir, parent, parent_repo)) = stack.pop() {
+        // The crawler skips directories with a valid CACHEDIR.TAG, so the estimate must too.
+        if winseek_folder::is_cache_dir(&dir) {
+            continue;
+        }
         let chain = if index_code {
             parent.descend(&dir)
         } else {
@@ -457,6 +461,52 @@ mod tests {
             !skip_entry_attrs(0x20),
             "a plain archive file is still counted"
         );
+    }
+
+    #[test]
+    fn walk_skips_cache_directories_with_a_valid_tag() {
+        let d = tempfile::tempdir().unwrap();
+        let mut sig = winseek_folder::CACHEDIR_SIGNATURE.to_vec();
+        sig.extend_from_slice(b"\n# cache\n");
+        std::fs::create_dir_all(d.path().join("cache")).unwrap();
+        std::fs::write(d.path().join("cache").join("CACHEDIR.TAG"), &sig).unwrap();
+        std::fs::write(d.path().join("cache").join("blob.jpg"), b"x").unwrap();
+        std::fs::create_dir_all(d.path().join("ordinary")).unwrap();
+        std::fs::write(d.path().join("ordinary").join("CACHEDIR.TAG"), b"short").unwrap();
+        std::fs::write(d.path().join("ordinary").join("pic.jpg"), b"x").unwrap();
+        std::fs::write(d.path().join("note.txt"), b"hello").unwrap();
+        let root = d.path().to_string_lossy().into_owned();
+        let scopes = Scopes {
+            include: vec![root],
+            exclude: vec![],
+            disabled: vec![],
+            configured: true,
+        };
+        let ignore = winseek_store::Ignore::default();
+        let (counts, _, _) = walk(
+            d.path(),
+            &scopes,
+            &ignore,
+            false,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!((counts.images, counts.docs), (1, 1));
+        // A chosen root that is itself a cache directory counts nothing.
+        let cache = d.path().join("cache");
+        let cscopes = Scopes {
+            include: vec![cache.to_string_lossy().into_owned()],
+            exclude: vec![],
+            disabled: vec![],
+            configured: true,
+        };
+        let (counts, _, _) = walk(
+            &cache,
+            &cscopes,
+            &ignore,
+            false,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!((counts.images, counts.docs), (0, 0));
     }
 
     #[test]

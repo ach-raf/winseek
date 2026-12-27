@@ -1,8 +1,10 @@
 //! Handle based walker yielding 128-bit file ids (ReFS; also works on NTFS).
 
+use crate::cache::is_cache_dir;
 use crate::sys::*;
 use crate::walk::WalkStats;
 use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct IdEntry<'a> {
@@ -62,6 +64,10 @@ pub fn walk_file_ids(
     sink: &mut dyn FnMut(&IdEntry),
 ) -> io::Result<WalkStats> {
     let mut stats = WalkStats::default();
+    // A chosen root that is itself a cache directory has nothing to index.
+    if is_cache_dir(Path::new(root)) {
+        return Ok(stats);
+    }
     let root_long = long_path(root);
     let root_id = file_id_128(&root_long)?;
     let mut work: Vec<(String, u128)> = vec![(root_long, root_id)];
@@ -152,23 +158,30 @@ fn parse_dir_buffer(
         let name = String::from_utf16_lossy(&units);
         if name != "." && name != ".." && !name.is_empty() {
             let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
-            if is_dir {
-                stats.folders += 1;
-                if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                    work.push((join(dir, &name), id));
+            let full = join(dir, &name);
+            // A folder with a valid CACHEDIR.TAG is skipped with its whole subtree.
+            let cache = is_dir
+                && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && is_cache_dir(Path::new(&full));
+            if !cache {
+                if is_dir {
+                    stats.folders += 1;
+                    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                        work.push((full, id));
+                    }
+                } else {
+                    stats.files += 1;
                 }
-            } else {
-                stats.files += 1;
+                let size = if is_dir { 0 } else { eof.max(0) as u64 };
+                sink(&IdEntry {
+                    id,
+                    parent: dir_id,
+                    name: &name,
+                    is_dir,
+                    size,
+                    mtime,
+                });
             }
-            let size = if is_dir { 0 } else { eof.max(0) as u64 };
-            sink(&IdEntry {
-                id,
-                parent: dir_id,
-                name: &name,
-                is_dir,
-                size,
-                mtime,
-            });
         }
         if next == 0 {
             return true;
@@ -253,6 +266,56 @@ mod tests {
             }
             parse_dir_buffer(&b, "x", 1, &mut work, &mut stats, &mut |_| n += 1);
         }
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn valid_cache_tag_skips_the_whole_subtree() {
+        let t = TempDir::new("walkidscache");
+        let cache = t.path().join("cache");
+        std::fs::create_dir_all(cache.join("nested")).unwrap();
+        std::fs::write(
+            cache.join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n# cache\n",
+        )
+        .unwrap();
+        std::fs::write(cache.join("nested").join("blob.bin"), b"x").unwrap();
+        std::fs::create_dir_all(t.path().join("keep")).unwrap();
+        std::fs::write(t.path().join("keep").join("a.txt"), b"x").unwrap();
+        // A 42-byte near-miss signature is not a valid CACHEDIR.TAG.
+        std::fs::write(
+            t.path().join("keep").join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc5",
+        )
+        .unwrap();
+
+        let stop = AtomicBool::new(false);
+        let mut got: Vec<(String, bool)> = Vec::new();
+        let st = walk_file_ids(t.s(), &stop, &mut |e| {
+            got.push((e.name.to_string(), e.is_dir));
+        })
+        .unwrap();
+        assert_eq!(st.folders, 1, "only `keep` is walked");
+        assert_eq!(st.files, 2, "a.txt and the short CACHEDIR.TAG");
+        assert_eq!(
+            got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
+            vec!["keep", "a.txt", "CACHEDIR.TAG"]
+        );
+    }
+
+    #[test]
+    fn chosen_root_with_valid_cache_tag_is_not_walked() {
+        let t = TempDir::new("walkidscacheroot");
+        std::fs::write(
+            t.path().join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        std::fs::write(t.path().join("blob.bin"), b"x").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut n = 0;
+        let st = walk_file_ids(t.s(), &stop, &mut |_| n += 1).unwrap();
+        assert_eq!(st, WalkStats::default());
         assert_eq!(n, 0);
     }
 }

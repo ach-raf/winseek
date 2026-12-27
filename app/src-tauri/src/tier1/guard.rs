@@ -441,12 +441,46 @@ pub fn in_code_project_in(scopes: &winseek_store::Scopes, path: &str) -> bool {
         .any(|root| project_root_below(root, path))
 }
 
+/// True when `path` lies inside a directory carrying a valid `CACHEDIR.TAG` (including a chosen
+/// root that is itself one): the crawler skips such directories whole, so the change feed must
+/// ignore their files and the stale purge drops any rows from them.
+pub fn under_cache_dir(scopes: &winseek_store::Scopes, path: &str) -> bool {
+    let path_norm = norm_cmp_path(path);
+    let Some(root) = scopes
+        .include
+        .iter()
+        .map(|r| norm_cmp_path(r))
+        .filter(|r| under_cmp(r, &path_norm))
+        .max_by_key(String::len)
+    else {
+        return false;
+    };
+    let mut dir = Path::new(path).parent();
+    while let Some(d) = dir {
+        let d_norm = norm_cmp_path(&d.to_string_lossy());
+        if !under_cmp(&root, &d_norm) {
+            break;
+        }
+        if winseek_folder::is_cache_dir(d) {
+            return true;
+        }
+        if d_norm == root {
+            break;
+        }
+        dir = d.parent();
+    }
+    false
+}
+
 /// True when `path` sits under a directory strictly below its include root that the crawler
 /// would skip: a reparse point, a hidden+system folder, or a cloud-only placeholder. The chosen
 /// root itself is not checked, matching the crawl (which only inspects entries below the root).
 pub fn under_skipped_dir(scopes: &winseek_store::Scopes, path: &str) -> bool {
     use super::identity::{ATTR_HIDDEN, ATTR_REPARSE_POINT, ATTR_SYSTEM};
     use std::os::windows::fs::MetadataExt;
+    if under_cache_dir(scopes, path) {
+        return true;
+    }
     let path_norm = norm_cmp_path(path);
     let Some(root) = scopes
         .include

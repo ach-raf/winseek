@@ -154,13 +154,53 @@ fn scan_ntfs(sh: &Shared, vol: &Vol) -> Result<Index, String> {
         t.elapsed()
     );
     let t_sort = Instant::now();
-    let ix = b.finish();
+    let mut ix = b.finish();
+    let removed = drop_cache_dirs(&mut ix, &|ix, parent| ix.full_path(parent));
+    if removed > 0 {
+        info!("{l}: skipped {removed} entries in CACHEDIR.TAG cache folders");
+    }
     info!(
         "{l}: index sorted in {:.1?}; built (scan + sort) in {:.1?}",
         t_sort.elapsed(),
         t.elapsed()
     );
     Ok(ix)
+}
+
+/// Drop directories carrying a valid `CACHEDIR.TAG` (and their whole subtrees) from a freshly
+/// scanned NTFS index. The tag file's header is verified on disk through `path_of` before
+/// anything is removed, so an ordinary file merely named `CACHEDIR.TAG` does not count.
+fn drop_cache_dirs(ix: &mut Index, path_of: &dyn Fn(&Index, u32) -> String) -> usize {
+    let mut victims: Vec<(u8, u64)> = Vec::new();
+    for i in 0..ix.slots() as u32 {
+        if ix.is_deleted(i) || ix.is_stub(i) || ix.is_dir(i) {
+            continue;
+        }
+        if !ix.name(i).eq_ignore_ascii_case("CACHEDIR.TAG") {
+            continue;
+        }
+        let parent = ix.parent(i);
+        if parent as usize >= ix.slots() || ix.is_deleted(parent) || ix.is_stub(parent) {
+            continue;
+        }
+        let vol = ix.vol(i);
+        if ix.root_of(vol) == Some(parent) {
+            continue; // never drop a volume root
+        }
+        let dir = path_of(ix, parent);
+        if winseek_folder::is_cache_dir(std::path::Path::new(&dir)) {
+            victims.push((vol, ix.frn(parent)));
+        }
+    }
+    let mut removed = 0;
+    for (vol, frn) in victims {
+        let n = ix.remove_folder(vol, frn);
+        if n > 0 {
+            info!("dropped cache folder {frn:#x} on volume {}", vol as char);
+            removed += n;
+        }
+    }
+    removed
 }
 
 /// ReFS: walk directories with `FileIdExtdDirectoryInfo` (128-bit ids); the root's FRN maps
@@ -370,5 +410,59 @@ pub fn run(sh: Arc<Shared>, tx: Sender<Msg>, vol: Vol, mut resume: Option<Journa
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_tagged_folders_are_dropped_from_a_scanned_index() {
+        let tmp = std::env::temp_dir().join(format!("winseek-cachedir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(tmp.join("cache").join("sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("ordinary")).unwrap();
+        std::fs::write(
+            tmp.join("cache").join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n# cache\n",
+        )
+        .unwrap();
+        std::fs::write(tmp.join("cache").join("sub").join("blob.bin"), b"x").unwrap();
+        std::fs::write(tmp.join("ordinary").join("CACHEDIR.TAG"), b"short").unwrap();
+        std::fs::write(tmp.join("ordinary").join("keep.txt"), b"x").unwrap();
+
+        let mut b = IndexBuilder::new(true);
+        b.add_volume(b'Q', 5);
+        b.push(b'Q', 10, 5, "cache", true, 0, 0);
+        b.push(b'Q', 11, 10, "CACHEDIR.TAG", false, 100, 0);
+        b.push(b'Q', 12, 10, "sub", true, 0, 0);
+        b.push(b'Q', 13, 12, "blob.bin", false, 1, 0);
+        b.push(b'Q', 20, 5, "ordinary", true, 0, 0);
+        b.push(b'Q', 21, 20, "CACHEDIR.TAG", false, 5, 0);
+        b.push(b'Q', 22, 20, "keep.txt", false, 1, 0);
+        let mut ix = b.finish();
+        let removed = drop_cache_dirs(&mut ix, &|ix, parent| {
+            let p = ix.full_path(parent);
+            let rel = p.strip_prefix("Q:\\").unwrap_or(&p);
+            tmp.join(rel).to_string_lossy().into_owned()
+        });
+        assert_eq!(removed, 4, "cache, its tag, sub and blob.bin");
+        let mut names: Vec<String> = (0..ix.slots() as u32)
+            .filter(|&i| !ix.is_deleted(i) && !ix.is_stub(i))
+            .map(|i| ix.full_path(i))
+            .collect();
+        names.sort();
+        assert!(
+            names.iter().any(|p| p.ends_with(r"\ordinary\keep.txt")),
+            "{names:?}"
+        );
+        assert!(
+            !names
+                .iter()
+                .any(|p| p.contains("blob.bin") || p.contains("cache")),
+            "{names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -1,7 +1,9 @@
 //! `FindFirstFileExW` worklist walker (no recursion) with synthetic folder ids.
 
+use crate::cache::is_cache_dir;
 use crate::sys::*;
 use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct WalkEntry<'a> {
@@ -35,6 +37,10 @@ pub fn walk_names(
     sink: &mut dyn FnMut(&WalkEntry),
 ) -> io::Result<WalkStats> {
     let mut stats = WalkStats::default();
+    // A chosen root that is itself a cache directory has nothing to index.
+    if is_cache_dir(Path::new(root)) {
+        return Ok(stats);
+    }
     let mut work: Vec<(String, u64)> = vec![(long_path(root), root_id)];
     let mut is_root = true;
     while let Some((dir, dir_id)) = work.pop() {
@@ -80,26 +86,33 @@ pub fn walk_names(
                     ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64
                 };
                 let mtime = fd.ftLastWriteTime.ticks();
-                let id = if is_dir {
-                    let id = *next_id;
-                    *next_id += 1;
-                    stats.folders += 1;
-                    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                        work.push((join(&dir, &name), id));
-                    }
-                    id
-                } else {
-                    stats.files += 1;
-                    0
-                };
-                sink(&WalkEntry {
-                    id,
-                    parent_id: dir_id,
-                    name: &name,
-                    is_dir,
-                    size,
-                    mtime,
-                });
+                let full = join(&dir, &name);
+                // A folder with a valid CACHEDIR.TAG is skipped with its whole subtree.
+                let cache = is_dir
+                    && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                    && is_cache_dir(Path::new(&full));
+                if !cache {
+                    let id = if is_dir {
+                        let id = *next_id;
+                        *next_id += 1;
+                        stats.folders += 1;
+                        if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                            work.push((full, id));
+                        }
+                        id
+                    } else {
+                        stats.files += 1;
+                        0
+                    };
+                    sink(&WalkEntry {
+                        id,
+                        parent_id: dir_id,
+                        name: &name,
+                        is_dir,
+                        size,
+                        mtime,
+                    });
+                }
             }
             // SAFETY: `h` is a live find handle and `fd` the matching buffer.
             let ok = unsafe { FindNextFileW(h, &mut fd as *mut _ as *mut _) };
@@ -188,5 +201,53 @@ mod tests {
         let mut n = 16;
         let e = walk_names(t.s(), 5, &mut n, &stop, &mut |_| {}).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn valid_cache_tag_skips_the_whole_subtree() {
+        let t = TempDir::new("walkcache");
+        let cache = t.path().join("cache");
+        std::fs::create_dir_all(cache.join("nested")).unwrap();
+        std::fs::write(
+            cache.join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n# cache\n",
+        )
+        .unwrap();
+        std::fs::write(cache.join("nested").join("blob.bin"), b"x").unwrap();
+        std::fs::create_dir_all(t.path().join("keep")).unwrap();
+        std::fs::write(t.path().join("keep").join("a.txt"), b"x").unwrap();
+        // An ordinary CACHEDIR.TAG that does not carry the signature is not a cache directory.
+        std::fs::write(t.path().join("keep").join("CACHEDIR.TAG"), b"not a cache tag").unwrap();
+
+        let stop = AtomicBool::new(false);
+        let mut next = 16u64;
+        let mut got: Vec<(String, bool)> = Vec::new();
+        let st = walk_names(t.s(), 5, &mut next, &stop, &mut |e| {
+            got.push((e.name.to_string(), e.is_dir));
+        })
+        .unwrap();
+        assert_eq!(st.folders, 1, "only `keep` is walked");
+        assert_eq!(st.files, 2, "a.txt and the ordinary CACHEDIR.TAG");
+        assert_eq!(
+            got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(),
+            vec!["keep", "a.txt", "CACHEDIR.TAG"]
+        );
+    }
+
+    #[test]
+    fn chosen_root_with_valid_cache_tag_is_not_walked() {
+        let t = TempDir::new("walkcacheroot");
+        std::fs::write(
+            t.path().join("CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55",
+        )
+        .unwrap();
+        std::fs::write(t.path().join("blob.bin"), b"x").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut next = 16u64;
+        let mut n = 0;
+        let st = walk_names(t.s(), 5, &mut next, &stop, &mut |_| n += 1).unwrap();
+        assert_eq!(st, WalkStats::default());
+        assert_eq!(n, 0);
     }
 }
