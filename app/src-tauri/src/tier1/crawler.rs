@@ -37,6 +37,8 @@ const DOC_EXTS: &[&str] = &[
     "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm", "pptx", "pptm", "ppsx", "potx",
     "odt", "ott", "ods", "ots", "odp", "otp", "doc", "dot", "xls", "xlt", "ppt", "pps", "pot",
     "rtf", "txt", "md", "markdown", "csv", "tsv", "log",
+    // SVG drawings are indexed by their visible text.
+    "svg",
 ];
 const CODE_EXTS: &[&str] = &[
     "rs", "py", "pyi", "js", "jsx", "mjs", "cjs", "ts", "tsx", "java", "kt", "kts", "scala", "c",
@@ -587,7 +589,7 @@ mod tests {
         );
         for doc in [
             "a.docx", "a.XLSX", "a.pptx", "a.odt", "a.txt", "a.md", "a.csv", "a.log", "a.rtf",
-            "a.doc", "a.xls", "a.ppt",
+            "a.doc", "a.xls", "a.ppt", "a.SVG",
         ] {
             assert_eq!(kind_of(doc, false), Some(KIND_DOC), "{doc}");
         }

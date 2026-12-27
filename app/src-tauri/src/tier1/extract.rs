@@ -184,6 +184,8 @@ pub fn extract_file(path: &str, bytes: &[u8]) -> Res<Extracted> {
         "ods" | "ots" => odf(bytes, OdfKind::Sheet)?,
         "odp" | "otp" => odf(bytes, OdfKind::Slides)?,
         "rtf" => plain(bytes, true)?,
+        // SVG drawings: only the visible text elements, never markup, path data or scripts.
+        "svg" => svg_text(bytes)?,
         // Notebooks: cell sources only, never the outputs (huge, and they leak data).
         "ipynb" => {
             let text =
@@ -201,6 +203,90 @@ pub fn extract_file(path: &str, bytes: &[u8]) -> Res<Extracted> {
         return Err(ExtractError::Skip("no_text"));
     }
     Ok(doc)
+}
+
+// ---------------------------------------------------------------- SVG
+
+/// SVG elements whose character data is visible text.
+const SVG_TEXT_TAGS: &[&str] = &["text", "tspan", "textpath", "title", "desc", "foreignobject"];
+/// Containers whose contents are code / metadata, not document text.
+const SVG_SKIP_TAGS: &[&str] = &["style", "script", "metadata"];
+/// Top-level blocks that each become one line of extracted text.
+const SVG_BLOCK_TAGS: &[&str] = &["text", "title", "desc", "foreignobject"];
+
+fn flush_svg_block(out: &mut Out, block: &mut String) {
+    let norm = block.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !norm.is_empty() {
+        out.push(&norm);
+        out.push("\n");
+    }
+    block.clear();
+}
+
+/// Text carried by an SVG (`<text>`, `<tspan>`, `<title>`, `<desc>`, `<foreignObject>`).
+/// Markup, attributes (path data, fills) and `<style>`/`<script>` are skipped; whitespace
+/// inside a text block collapses to single spaces. A text-less drawing is `no_text`.
+fn svg_text(bytes: &[u8]) -> Res<Extracted> {
+    let truncated = bytes.len() > TEXT_READ_CAP;
+    let head = &bytes[..bytes.len().min(TEXT_READ_CAP)];
+    let (src, _) = decode_text(head, truncated).ok_or(ExtractError::Skip("binary"))?;
+    let mut cursor = src.as_bytes();
+    let mut rd = reader(&mut cursor);
+    let mut buf = Vec::new();
+    let mut out = Out::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut block = String::new();
+    let mut block_depth: Option<usize> = None;
+    loop {
+        if out.full() {
+            break;
+        }
+        match rd.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => {
+                let tag = local(&e).to_ascii_lowercase();
+                let depth = stack.len();
+                let skipped = stack.iter().any(|t| SVG_SKIP_TAGS.contains(&t.as_str()));
+                let in_text = stack.iter().any(|t| SVG_TEXT_TAGS.contains(&t.as_str()));
+                let active = !skipped && (in_text || SVG_TEXT_TAGS.contains(&tag.as_str()));
+                if block_depth.is_none() && active && SVG_BLOCK_TAGS.contains(&tag.as_str()) {
+                    block_depth = Some(depth);
+                    block.clear();
+                }
+                stack.push(tag);
+            }
+            Ok(Event::End(_)) => {
+                stack.pop();
+                if block_depth == Some(stack.len()) {
+                    flush_svg_block(&mut out, &mut block);
+                    block_depth = None;
+                }
+            }
+            Ok(Event::Text(t)) if collecting(&stack, block_depth) => {
+                block.push_str(&t.xml10_content());
+            }
+            Ok(Event::CData(c)) if collecting(&stack, block_depth) => {
+                block.push_str(c.as_ref());
+            }
+            Ok(Event::GeneralRef(g)) if collecting(&stack, block_depth) => {
+                if let Some(c) = entity(&g.into_inner()) {
+                    block.push(c);
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    if block_depth.is_some() {
+        flush_svg_block(&mut out, &mut block);
+    }
+    Ok(out.finish())
+}
+
+fn collecting(stack: &[String], block_depth: Option<usize>) -> bool {
+    block_depth.is_some()
+        && !stack.iter().any(|t| SVG_SKIP_TAGS.contains(&t.as_str()))
+        && stack.iter().any(|t| SVG_TEXT_TAGS.contains(&t.as_str()))
 }
 
 // ---------------------------------------------------------------- plain text / RTF
@@ -1281,5 +1367,54 @@ pub(crate) mod tests {
                 && !d.text.contains("generator")
         );
         assert_eq!(strip_rtf(r"{\rtf1 \u-4000?z}"), "\u{f060}z");
+    }
+
+    #[test]
+    fn svg_text_reads_visible_text_not_markup() {
+        let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <title>Quarterly &amp; Annual Report</title>
+  <desc>A chart of revenue</desc>
+  <style>.label { fill: #333; }</style>
+  <script>var hidden = "do not index";</script>
+  <g transform="translate(10 20)">
+    <path d="M0 0 L10 10"/>
+    <text x="5" y="15" fill="#222">Revenue <tspan font-weight="bold">2024</tspan>!</text>
+  </g>
+</svg>"##;
+        let d = extract_file(r"C:\p\chart.SVG", svg.as_bytes()).unwrap();
+        assert_eq!(
+            d.text,
+            "Quarterly & Annual Report\nA chart of revenue\nRevenue 2024!\n"
+        );
+        assert!(
+            !d.text.contains("path")
+                && !d.text.contains("fill")
+                && !d.text.contains("do not index")
+        );
+    }
+
+    #[test]
+    fn svg_utf16_and_foreign_object_text() {
+        let xml = r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="80" height="20"><div xmlns="http://www.w3.org/1999/xhtml">Café <b>menu</b></div></foreignObject></svg>"#;
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for u in xml.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        let d = extract_file("menu.svg", &utf16).unwrap();
+        assert_eq!(d.text, "Café menu\n");
+    }
+
+    #[test]
+    fn svg_without_text_is_skipped_and_binary_is_rejected() {
+        let icon = br#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>"#;
+        assert_eq!(
+            extract_file("icon.svg", icon),
+            Err(ExtractError::Skip("no_text"))
+        );
+        assert_eq!(
+            extract_file("bad.svg", b"\x00\x01binary"),
+            Err(ExtractError::Skip("binary"))
+        );
     }
 }
