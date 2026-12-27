@@ -354,17 +354,27 @@ const PROFILES: { id: Profile; label: string; blurb: string }[] = [
 
 function Performance({ backend, onError }: { backend: Backend; onError: (e: unknown) => void }) {
   const [p, setP] = useState<Profile | null>(null);
+  const [proc, setProc] = useState<boolean | null>(null);
   useEffect(() => { backend.getProfile().then(setP).catch(onError); }, [backend, onError]);
+  useEffect(() => { backend.getProcessorOnly().then(setProc).catch(onError); }, [backend, onError]);
   const change = (v: Profile) => {
     const before = p;
     setP(v);
     backend.setProfile(v).then(setP).catch((e) => { setP(before); onError(e); });
+  };
+  const changeProc = (on: boolean) => {
+    const before = proc;
+    setProc(on);
+    backend.setProcessorOnly(on).then(setProc).catch((e) => { setProc(before); onError(e); });
   };
   const shown = p ?? "balanced";
   return (
     <Grp title="Performance" note="Applies to search by meaning: where the models run and how long they stay loaded. Name search is not affected.">
       <Row id="profile" title="Background work" desc={PROFILES.find((x) => x.id === shown)?.blurb}>
         <Seg value={shown} options={PROFILES} onChange={change} disabled={p === null} label="Performance profile" />
+      </Row>
+      <Row id="processor-only" title="Run on the processor" desc="Embeds images and documents on the processor only, never the graphics card. Slower, but avoids graphics-driver problems.">
+        <Switch checked={proc ?? false} disabled={proc === null} onChange={changeProc} label="Run on the processor" />
       </Row>
     </Grp>
   );

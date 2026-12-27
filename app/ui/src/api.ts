@@ -97,6 +97,8 @@ function tauriBackend(t: TauriGlobal): Backend {
     copyTextHtml: (text, html) => inv("copy_text_html", { text, html: html ?? null }),
     getProfile: () => inv<Profile>("get_profile"),
     setProfile: (profile) => inv<Profile>("set_profile", { profile }),
+    getProcessorOnly: () => inv<boolean>("get_processor_only"),
+    setProcessorOnly: (on) => inv<boolean>("set_processor_only", { on }),
     previewPdfBoxes: (path, page, query) => inv<HitBox[]>("preview_pdf_boxes", { path, page, query }),
     previewPdfPage: async (path, page, width) => {
       // The command answers with raw bytes (an ArrayBuffer), not a JSON number array.

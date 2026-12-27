@@ -76,6 +76,8 @@ const ERROR_BACKOFF: Duration = Duration::from_secs(30);
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(600);
 /// Store setting: the performance profile (`low` | `balanced` | `fast`).
 pub const SETTING_PROFILE: &str = "profile";
+/// Store setting: `1` runs every embedding model on the processor (never the graphics card).
+pub const SETTING_PROCESSOR_ONLY: &str = "processor_only";
 /// Store setting: `0` switches the reranker off; absent / anything else = on (when installed).
 pub const SETTING_RERANK_ENABLED: &str = "rerank_enabled";
 /// Candidates handed to the reranker, overview and "Show all" alike: on the GPU 20 documents of
@@ -405,6 +407,15 @@ pub fn stored_profile(store: &Store) -> Profile {
         .unwrap_or_default()
 }
 
+/// The saved "run the embedding models on the processor" setting (off when unset).
+pub fn stored_processor_only(store: &Store) -> bool {
+    store
+        .get_setting(SETTING_PROCESSOR_ONLY)
+        .ok()
+        .flatten()
+        .is_some_and(|s| s == "1")
+}
+
 /// Size + mtime for the UI's date / size chips.
 fn stat(path: &str) -> (Option<u64>, Option<i64>) {
     match std::fs::metadata(path) {
@@ -603,6 +614,7 @@ impl Tier1 {
         // The saved profile applies to both GPU models; they share one phase tracker.
         let profile = stored_profile(&store);
         embedder.set_profile(profile);
+        embedder.set_processor_only(stored_processor_only(&store));
         let gpu = embedder.gpu_phase();
         let parser = LlamaParser::new(root.clone(), manifest.clone(), profile, gpu.clone());
         let t = Tier1::new(store, Box::new(embedder), Box::new(parser), scopes.clone());
@@ -985,6 +997,22 @@ impl Tier1 {
         lock(&self.parser).set_profile(p);
         lock(&self.reranker).set_profile(p);
         Ok(p)
+    }
+
+    /// Is "run the embedding models on the processor" on?
+    pub fn processor_only(&self) -> bool {
+        stored_processor_only(&lock(&self.store))
+    }
+
+    /// Save and apply the processor-only setting: the embedding servers are dropped and restart
+    /// with the CPU flags (or back on the GPU). Waits for a running pass like
+    /// [`set_profile`](Self::set_profile); call it off the UI thread.
+    pub fn set_processor_only(&self, on: bool) -> Result<bool, String> {
+        lock(&self.store)
+            .set_setting(SETTING_PROCESSOR_ONLY, Some(if on { "1" } else { "0" }))
+            .map_err(|e| e.to_string())?;
+        lock(&self.embedder).set_processor_only(on);
+        Ok(on)
     }
 
     /// "Extract text" for one image or PDF page (preview footer): the page is rendered at 1024 px, run
@@ -2346,6 +2374,22 @@ pub async fn set_profile(h: tauri::State<'_, Handle>, profile: String) -> Result
         .await
         .map_err(|e| e.to_string())??;
     Ok(saved.as_str().to_string())
+}
+
+/// Is "run the embedding models on the processor" on?
+#[tauri::command]
+pub async fn get_processor_only(h: tauri::State<'_, Handle>) -> Result<bool, String> {
+    let t = h.get()?;
+    crate::commands::blocking(move || t.processor_only()).await
+}
+
+/// Save and apply the processor-only setting. Returns what was saved.
+#[tauri::command]
+pub async fn set_processor_only(h: tauri::State<'_, Handle>, on: bool) -> Result<bool, String> {
+    let t = h.get()?;
+    tauri::async_runtime::spawn_blocking(move || t.set_processor_only(on))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3896,6 +3940,48 @@ mod tests {
         fn set_profile(&mut self, p: Profile) {
             *self.0.lock().unwrap() = Some(p);
         }
+    }
+
+    struct ProcessorProbe(Arc<std::sync::atomic::AtomicBool>);
+    impl Embedder for ProcessorProbe {
+        fn embed_images(&mut self, _: &[Vec<u8>]) -> embedder::Result<Vec<Vec<f32>>> {
+            Err(EmbedError::ModelsMissing)
+        }
+        fn embed_query(&mut self, _: &str) -> embedder::Result<Vec<f32>> {
+            Err(EmbedError::ModelsMissing)
+        }
+        fn meta(&self) -> winseek_store::IndexMeta {
+            index_meta("test")
+        }
+        fn set_processor_only(&mut self, on: bool) {
+            self.0.store(on, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn processor_only_setting_round_trips_and_reaches_the_embedder() {
+        let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (parser, _probe) = FakeParser::boxed(true);
+        let t = tier_with(Box::new(ProcessorProbe(seen.clone())), parser, &[r"C:\Pics"]);
+        assert!(!t.processor_only(), "default is off");
+        assert_eq!(t.set_processor_only(true), Ok(true));
+        assert!(t.processor_only());
+        assert_eq!(
+            lock(&t.store)
+                .get_setting(SETTING_PROCESSOR_ONLY)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert!(seen.load(Ordering::SeqCst));
+        assert_eq!(t.set_processor_only(false), Ok(false));
+        assert!(!t.processor_only());
+        assert!(!seen.load(Ordering::SeqCst));
+        // A value other than "1" (or absent) means off.
+        lock(&t.store)
+            .set_setting(SETTING_PROCESSOR_ONLY, Some("yes"))
+            .unwrap();
+        assert!(!t.processor_only());
     }
 
     #[test]

@@ -162,7 +162,10 @@ pub fn parse_embeddings(resp: &Value, expected: usize) -> Result<Vec<Vec<f32>>> 
 }
 
 /// Matryoshka-truncate to `dims` (768/512/256/128), then L2-normalise.
-/// An all-zero vector stays zero.
+///
+/// Degenerate vectors are refused: a NaN / infinity means the server produced garbage, and an
+/// all-zero vector has no direction (every cosine against it is 0 and it ranks as an exact tie).
+/// Only the kept `dims` values are checked; the rest is discarded by the truncation.
 pub fn truncate_normalize(v: &[f32], dims: usize) -> Result<Vec<f32>> {
     if !MATRYOSHKA_DIMS.contains(&dims) {
         return Err(embed_err(format!(
@@ -176,15 +179,21 @@ pub fn truncate_normalize(v: &[f32], dims: usize) -> Result<Vec<f32>> {
         )));
     }
     let mut out = v[..dims].to_vec();
+    if let Some(bad) = out.iter().find(|x| !x.is_finite()) {
+        return Err(embed_err(format!(
+            "embedding contains a non-finite value ({bad})"
+        )));
+    }
     let norm = out
         .iter()
         .map(|x| f64::from(*x) * f64::from(*x))
         .sum::<f64>()
         .sqrt();
-    if norm > 0.0 {
-        for x in &mut out {
-            *x = (f64::from(*x) / norm) as f32;
-        }
+    if !(norm > 0.0) {
+        return Err(embed_err("embedding is an all-zero vector"));
+    }
+    for x in &mut out {
+        *x = (f64::from(*x) / norm) as f32;
     }
     Ok(out)
 }
@@ -450,10 +459,22 @@ mod tests {
         assert!(truncate_normalize(&v, 100).is_err());
         assert!(truncate_normalize(&v, 1024).is_err());
         assert!(truncate_normalize(&v[..200], 256).is_err());
-        assert_eq!(
-            truncate_normalize(&vec![0.0; 128], 128).unwrap(),
-            vec![0.0; 128]
-        );
+        // Degenerate vectors have no direction: an all-zero vector or one carrying NaN / infinity
+        // must be refused instead of poisoning cosine rankings.
+        assert!(truncate_normalize(&vec![0.0; 128], 128).is_err());
+        let mut nan = v.clone();
+        nan[3] = f32::NAN;
+        assert!(truncate_normalize(&nan, 128).is_err());
+        let mut inf = v.clone();
+        inf[0] = f32::INFINITY;
+        assert!(truncate_normalize(&inf, 128).is_err());
+        let mut ninf = v.clone();
+        ninf[7] = f32::NEG_INFINITY;
+        assert!(truncate_normalize(&ninf, 128).is_err());
+        // Values past the truncation point are dropped before validation.
+        let mut tail = v.clone();
+        tail[700] = f32::NAN;
+        assert!(truncate_normalize(&tail, 128).is_ok());
     }
 
     #[test]

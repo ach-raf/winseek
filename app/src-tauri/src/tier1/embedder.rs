@@ -6,12 +6,14 @@
 //! - the *index* server: GPU, with the mmproj, spawned for indexing (images and document text),
 //!   unloaded after 2 minutes idle and immediately when the pause policy pauses.
 //!
-//! The split relies on both servers producing the same text vectors; [`text_parity`] checks that
-//! once per session and routes all text to the index server if they drift.
+//! The split relies on both servers producing the same vectors; [`text_parity`] and
+//! [`image_parity`] check that once per session, and a failed check falls back to the CPU (the
+//! index server is respawned with the CPU-only flags) instead of trusting drifting GPU vectors.
+//! The "Run the model on the processor" setting forces the same CPU-only spawns up front.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use winseek_llama::install::resolve_exe;
@@ -137,6 +139,9 @@ pub trait Embedder {
     fn release_gpu(&mut self) {}
     /// The performance profile changed: drop the servers and use the new profile from now on.
     fn set_profile(&mut self, _p: Profile) {}
+    /// "Run the models on the processor": drop the servers and spawn them with CPU flags (or
+    /// stop doing so). Default: backends without a spawn ignore it.
+    fn set_processor_only(&mut self, _on: bool) {}
 }
 
 /// Matches the stored meta for a given llama build.
@@ -174,6 +179,8 @@ struct Running {
     server: LlamaServer,
     /// Does the loaded mmproj take audio? Asked once, on the first audio batch.
     audio: Option<bool>,
+    /// Spawned with the CPU-only profile (`-ngl 0`, projector off the GPU).
+    cpu: bool,
 }
 
 impl Running {
@@ -191,6 +198,25 @@ pub trait TextVectors {
 impl TextVectors for EmbedClient {
     fn text_vectors(&self, texts: &[&str]) -> winseek_llama::Result<Vec<Vec<f32>>> {
         self.embed_documents(texts)
+    }
+}
+
+/// Source of image vectors for [`image_parity`] (raw, untruncated). Implemented by the real client
+/// and by fakes in tests.
+pub trait ImageVectors {
+    fn image_vector(&self, jpeg: &[u8]) -> winseek_llama::Result<Vec<f32>>;
+}
+
+impl ImageVectors for EmbedClient {
+    fn image_vector(&self, jpeg: &[u8]) -> winseek_llama::Result<Vec<f32>> {
+        let mut v = self.embed_images_jpeg(&[jpeg])?;
+        if v.len() != 1 {
+            return Err(winseek_llama::Error::Embed(format!(
+                "expected 1 image embedding, got {}",
+                v.len()
+            )));
+        }
+        Ok(v.remove(0))
     }
 }
 
@@ -228,29 +254,74 @@ pub fn text_parity(
         .fold(f32::INFINITY, f32::min))
 }
 
-/// Which server answers text (queries and documents).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextRoute {
-    /// The CPU query server (default).
-    Query,
-    /// The parity check failed: everything goes through the GPU index server.
-    Index,
+/// A deterministic probe picture (colour gradient + checker) for the image parity check.
+fn probe_jpeg() -> &'static [u8] {
+    static JPEG: OnceLock<Vec<u8>> = OnceLock::new();
+    JPEG.get_or_init(|| {
+        use image::{ImageEncoder, Rgb, RgbImage};
+        let mut img = RgbImage::new(256, 256);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let (x, y) = (x as u8, y as u8);
+            *px = match (x / 64 + y / 64) % 2 {
+                0 => Rgb([x, y, 200]),
+                _ => Rgb([255 - x, 80, y]),
+            };
+        }
+        let mut out = Vec::new();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+        if let Err(e) = enc.write_image(&img, 256, 256, image::ExtendedColorType::Rgb8) {
+            eprintln!("winseek: could not encode the parity probe image: {e}");
+        }
+        out
+    })
 }
 
-/// Session state of the parity check: runs once, after both servers have been up.
+/// Cosine between the CPU and GPU servers' embeddings of one probe image.
+pub fn image_parity(
+    gpu: &dyn ImageVectors,
+    cpu: &dyn ImageVectors,
+    jpeg: &[u8],
+) -> winseek_llama::Result<f32> {
+    let g = winseek_llama::embed::truncate_normalize(&gpu.image_vector(jpeg)?, DIMS)?;
+    let c = winseek_llama::embed::truncate_normalize(&cpu.image_vector(jpeg)?, DIMS)?;
+    Ok(g.iter().zip(&c).map(|(x, y)| x * y).sum())
+}
+
+/// What the GPU-vs-CPU parity check concluded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParityOutcome {
+    /// Every probe matched (>= PARITY_MIN): the GPU may be used for this session.
+    Trusted,
+    /// A probe differed (or could not be compared): run on the processor for this session.
+    Fallback(String),
+}
+
+/// Judge one parity probe: at or above PARITY_MIN the GPU vector space matches the CPU's; below
+/// it — or when the check could not run — the GPU is not trusted and everything runs on the CPU.
+pub fn judge_parity(what: &str, r: winseek_llama::Result<f32>) -> ParityOutcome {
+    match r {
+        Ok(c) if c >= PARITY_MIN => ParityOutcome::Trusted,
+        Ok(c) => ParityOutcome::Fallback(format!(
+            "{what} parity between the CPU and GPU servers is {c:.5} (< {PARITY_MIN}); running the embedding models on the processor"
+        )),
+        Err(e) => ParityOutcome::Fallback(format!(
+            "{what} parity check failed to run ({e}); running the embedding models on the processor"
+        )),
+    }
+}
+
+/// Session state of the parity check: runs once per session, after both servers have been up.
 #[derive(Debug, Default)]
 pub struct ParityGuard {
     done: bool,
-    index_only: bool,
+    cpu_only: bool,
 }
 
 impl ParityGuard {
-    pub fn route(&self) -> TextRoute {
-        if self.index_only {
-            TextRoute::Index
-        } else {
-            TextRoute::Query
-        }
+    /// True when the check failed: the embedding servers run on the processor for the rest of
+    /// the session (the GPU index server is replaced by a CPU one).
+    pub fn cpu_only(&self) -> bool {
+        self.cpu_only
     }
 
     /// The check is due when it has not concluded yet and both servers are up.
@@ -258,20 +329,19 @@ impl ParityGuard {
         !self.done && both_up
     }
 
-    /// Record a check result. A low score switches to the index server for the rest of the session
-    /// and returns the warning to log; an error (could not compare) leaves the check due.
-    pub fn record(&mut self, r: winseek_llama::Result<f32>) -> Option<String> {
-        match r {
-            Ok(c) if c >= PARITY_MIN => {
-                self.done = true;
-                None
+    /// Record the check's outcome. A fallback switches the session to the processor and returns
+    /// the warning to log; the first recorded outcome concludes the check.
+    pub fn record(&mut self, outcome: ParityOutcome) -> Option<String> {
+        if self.done {
+            return None;
+        }
+        self.done = true;
+        match outcome {
+            ParityOutcome::Trusted => None,
+            ParityOutcome::Fallback(w) => {
+                self.cpu_only = true;
+                Some(w)
             }
-            Ok(c) => {
-                self.done = true;
-                self.index_only = true;
-                Some(format!("text parity between CPU query server and GPU index server is {c:.5} (< {PARITY_MIN}); routing text to the index server"))
-            }
-            Err(e) => Some(format!("text parity check failed to run: {e}")),
         }
     }
 }
@@ -287,6 +357,8 @@ pub struct LlamaEmbedder {
     reaper: IdleReaper,
     backend: Option<Backend>,
     parity: ParityGuard,
+    /// "Run the models on the processor" setting: every embedding server uses the CPU flags.
+    processor_only: bool,
     /// Which GPU model is loaded; shared with whatever spawns the parser so the two are phased.
     gpu: Arc<Mutex<GpuPhase>>,
     present: PresentCache,
@@ -308,8 +380,25 @@ impl LlamaEmbedder {
             reaper: IdleReaper::new(IDLE_UNLOAD),
             backend: None,
             parity: ParityGuard::default(),
+            processor_only: false,
             gpu: Arc::new(Mutex::new(GpuPhase::new(profile))),
             present: PresentCache::default(),
+        }
+    }
+
+    /// True when every embedding server must run on the processor: the setting is on, the
+    /// profile is Light, or the GPU parity check failed this session.
+    fn cpu_only(&self) -> bool {
+        self.processor_only || self.profile.low_vram() || self.parity.cpu_only()
+    }
+
+    /// The profile passed to every embedder spawn: Low makes the index server (and its
+    /// projector) run on the CPU.
+    fn spawn_profile(&self) -> Profile {
+        if self.cpu_only() {
+            Profile::Low
+        } else {
+            self.profile
         }
     }
 
@@ -336,7 +425,7 @@ impl LlamaEmbedder {
             .any(|b| resolve_exe(&self.root, &self.manifest, b).is_some())
     }
 
-    fn spawn_role(&mut self, role: Role) -> Result<Running> {
+    fn spawn_role(&mut self, role: Role, profile: Profile) -> Result<Running> {
         if !self.files_present() || !self.any_exe() {
             self.present.forget();
             return Err(EmbedError::ModelsMissing);
@@ -348,7 +437,7 @@ impl LlamaEmbedder {
         let (root, manifest) = (&self.root, &self.manifest);
         let cfg = SpawnConfig {
             role,
-            profile: self.profile,
+            profile,
             ..Default::default()
         };
         let (_, server) = fallback_chain(&fallback_order(start), |b| {
@@ -375,6 +464,7 @@ impl LlamaEmbedder {
             client,
             server,
             audio: None,
+            cpu: profile.low_vram() || role == Role::EmbedQuery,
         })
     }
 
@@ -385,7 +475,8 @@ impl LlamaEmbedder {
             }
             self.query = None; // crashed: respawn
         }
-        self.query = Some(self.spawn_role(Role::EmbedQuery)?);
+        let profile = self.spawn_profile();
+        self.query = Some(self.spawn_role(Role::EmbedQuery, profile)?);
         Ok(())
     }
 
@@ -402,7 +493,8 @@ impl LlamaEmbedder {
                 "{GPU_BUSY} with the {other:?} model; image work waits for it to unload"
             )));
         }
-        match self.spawn_role(Role::EmbedIndex) {
+        let profile = self.spawn_profile();
+        match self.spawn_role(Role::EmbedIndex, profile) {
             Ok(r) => {
                 self.index = Some(r);
                 Ok(())
@@ -420,43 +512,72 @@ impl LlamaEmbedder {
         }
     }
 
+    /// Compare the GPU index server with a temporary CPU index server on one probe image.
+    fn image_parity(&mut self) -> winseek_llama::Result<f32> {
+        eprintln!("winseek: checking GPU/CPU image parity (loading a temporary CPU server)");
+        // The probe server runs on the CPU (Low flags) on whatever build is installed.
+        let cpu = self
+            .spawn_role(Role::EmbedIndex, Profile::Low)
+            .map_err(|e| winseek_llama::Error::Embed(format!("CPU probe server: {e}")))?;
+        let Some(gpu) = self.index.as_ref() else {
+            return Err(winseek_llama::Error::Embed(
+                "GPU index server went away".into(),
+            ));
+        };
+        image_parity(&gpu.client, &cpu.client, probe_jpeg())
+    }
+
     /// Run the parity check once both servers are up (a no-op until then, and after it concluded).
+    /// Text first on the running servers; when that matches, an image probe against a temporary
+    /// CPU index server checks the vision path too. A low score or a probe that cannot run marks
+    /// the session for the CPU.
     fn check_parity(&mut self) {
         let both = self.query.is_some() && self.index.is_some();
-        if !self.parity.due(both) {
+        if !self.parity.due(both) || self.cpu_only() {
             return;
         }
-        let (Some(q), Some(i)) = (&self.query, &self.index) else {
-            return;
+        let text = match (&self.query, &self.index) {
+            (Some(q), Some(i)) => text_parity(&q.client, &i.client),
+            _ => return,
         };
-        if let Some(w) = self.parity.record(text_parity(&q.client, &i.client)) {
+        let outcome = match judge_parity("text", text) {
+            ParityOutcome::Trusted => judge_parity("image", self.image_parity()),
+            fallback => fallback,
+        };
+        if let Some(w) = self.parity.record(outcome) {
             eprintln!("winseek: {w}");
         }
     }
 
-    /// The client for image work: always the index server.
+    /// The client for image work: the index server (a CPU respawn if the parity check failed).
     fn index_client(&mut self) -> Result<&EmbedClient> {
         self.start_index()?;
         self.reaper.touch();
         self.check_parity();
+        // A failed parity check just switched the session to the processor: replace the GPU
+        // index server with a CPU one so no further GPU vectors enter the index.
+        if self.index.as_ref().is_some_and(|r| !r.cpu) && self.cpu_only() {
+            eprintln!("winseek: replacing the GPU index server with a CPU one");
+            self.drop_index();
+            self.start_index()?;
+        }
+        self.reaper.touch();
         Ok(&self.index.as_ref().expect("started").client)
     }
 
     /// Bulk document text (indexing) goes to the GPU index server: the CPU query server is sized for
     /// one search at a time, and a crawl of thousands of documents through it pinned every core
-    /// while the GPU sat idle. The query server still takes documents in the Low profile (the index
-    /// server is on the CPU there anyway) and while the parser holds the GPU (a few chunks after a
-    /// parse). Same vectors either way: that is what the parity check guards.
+    /// while the GPU sat idle. The query server still takes documents when the session runs on the
+    /// CPU (Light profile, processor-only setting or a parity fallback) and while the parser holds
+    /// the GPU (a few chunks after a parse). Same vectors either way: that is what the parity check
+    /// guards.
     fn documents_on_gpu(&self) -> bool {
-        self.profile != Profile::Low && !lock(&self.gpu).is_loaded(Gpu::Parser)
+        !self.cpu_only() && !lock(&self.gpu).is_loaded(Gpu::Parser)
     }
 
-    /// The client for text: the query server unless the parity check routed text to the index
-    /// server. If the query server cannot start but the index server is already up, use that.
+    /// The client for text: always the CPU query server. If the query server cannot start but the
+    /// index server is already up, use that.
     fn text_client(&mut self) -> Result<&EmbedClient> {
-        if self.parity.route() == TextRoute::Index {
-            return self.index_client();
-        }
         match self.start_query() {
             Ok(()) => {}
             Err(EmbedError::ModelsMissing) => return Err(EmbedError::ModelsMissing),
@@ -583,6 +704,16 @@ impl Embedder for LlamaEmbedder {
         self.query = None;
         self.profile = p;
         *lock(&self.gpu) = GpuPhase::new(p);
+    }
+
+    fn set_processor_only(&mut self, on: bool) {
+        if self.processor_only == on {
+            return;
+        }
+        self.processor_only = on;
+        // Drop both servers: the next spawn picks the CPU (or GPU) flags up.
+        self.drop_index();
+        self.query = None;
     }
 
     fn runtime_info(&mut self) -> RuntimeInfo {
@@ -746,43 +877,139 @@ mod tests {
         assert!(c < 0.95 && c > 0.8, "{c}");
         assert!(text_parity(&Broken, &three(0.0)).is_err());
         assert!(text_parity(&Fake(vec![v(0, 9, 0.0)]), &three(0.0)).is_err()); // wrong count
+        // A degenerate vector (all zeros) is not a vector: the parity check fails.
+        assert!(text_parity(&Fake(vec![vec![0.0; DIMS]; 3]), &three(0.0)).is_err());
+    }
+
+    struct FakeImage(Vec<f32>);
+    impl ImageVectors for FakeImage {
+        fn image_vector(&self, jpeg: &[u8]) -> winseek_llama::Result<Vec<f32>> {
+            assert!(!jpeg.is_empty());
+            Ok(self.0.clone())
+        }
+    }
+    struct BrokenImage;
+    impl ImageVectors for BrokenImage {
+        fn image_vector(&self, _: &[u8]) -> winseek_llama::Result<Vec<f32>> {
+            Err(winseek_llama::Error::HealthTimeout)
+        }
     }
 
     #[test]
-    fn guard_keeps_query_route_when_vectors_agree() {
+    fn image_parity_is_the_cosine_of_the_probe_image() {
+        let jpeg = probe_jpeg();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]), "the probe is a real JPEG");
+        let same =
+            image_parity(&FakeImage(v(0, 9, 0.0)), &FakeImage(v(0, 9, 0.0)), jpeg).unwrap();
+        assert!((same - 1.0).abs() < 1e-6);
+        let drift =
+            image_parity(&FakeImage(v(0, 9, 0.5)), &FakeImage(v(0, 9, 0.0)), jpeg).unwrap();
+        assert!(drift < 0.95 && drift > 0.8, "{drift}");
+        assert!(image_parity(&BrokenImage, &FakeImage(v(0, 9, 0.0)), jpeg).is_err());
+        // A zero or NaN vector from either server fails the check instead of passing as a tie.
+        assert!(image_parity(
+            &FakeImage(vec![0.0; DIMS]),
+            &FakeImage(v(0, 9, 0.0)),
+            jpeg
+        )
+        .is_err());
+        let mut nan = v(0, 9, 0.0);
+        nan[5] = f32::NAN;
+        assert!(image_parity(&FakeImage(nan), &FakeImage(v(0, 9, 0.0)), jpeg).is_err());
+    }
+
+    #[test]
+    fn guard_keeps_gpu_when_vectors_agree() {
         let mut g = ParityGuard::default();
         assert!(!g.due(false) && g.due(true));
-        assert_eq!(g.record(Ok(0.99993)), None);
+        assert_eq!(g.record(judge_parity("text", Ok(0.99993))), None);
+        assert!(!g.cpu_only());
         assert!(!g.due(true), "runs once per session");
-        assert_eq!(g.route(), TextRoute::Query);
     }
 
     #[test]
-    fn guard_routes_to_index_below_threshold_and_warns_once() {
+    fn guard_falls_back_to_the_processor_below_threshold_and_warns_once() {
         let mut g = ParityGuard::default();
-        let w = g.record(Ok(0.998)).expect("warning");
-        assert!(w.contains("0.99800") && w.contains("index server"), "{w}");
-        assert_eq!(g.route(), TextRoute::Index);
+        let w = g.record(judge_parity("text", Ok(0.998))).expect("warning");
+        assert!(w.contains("0.99800") && w.contains("processor"), "{w}");
+        assert!(g.cpu_only(), "low parity runs on the processor, not the GPU");
         assert!(!g.due(true));
         // Exactly on the threshold passes.
         let mut g = ParityGuard::default();
-        assert_eq!(g.record(Ok(PARITY_MIN)), None);
-        assert_eq!(g.route(), TextRoute::Query);
+        assert_eq!(g.record(judge_parity("text", Ok(PARITY_MIN))), None);
+        assert!(!g.cpu_only());
     }
 
     #[test]
-    fn guard_stays_due_after_a_failed_check() {
+    fn a_failed_parity_check_also_falls_back_to_the_processor() {
         let mut g = ParityGuard::default();
-        assert!(g.record(Err(winseek_llama::Error::HealthTimeout)).is_some());
-        assert!(g.due(true));
-        assert_eq!(g.route(), TextRoute::Query);
+        let w = g
+            .record(judge_parity(
+                "image",
+                Err(winseek_llama::Error::HealthTimeout),
+            ))
+            .expect("warning");
+        assert!(w.contains("image") && w.contains("processor"), "{w}");
+        assert!(g.cpu_only());
+        assert!(!g.due(true), "an unvalidated GPU is not retried forever");
     }
 
     #[test]
     fn end_to_end_guard_with_fakes() {
+        let jpeg = probe_jpeg();
+        let text = text_parity(&three(0.0), &three(0.2)).unwrap(); // 1/sqrt(1.04) = 0.98
+        let image = image_parity(&FakeImage(v(0, 9, 0.0)), &FakeImage(v(0, 9, 0.0)), jpeg).unwrap();
+        assert!(text < PARITY_MIN && image >= PARITY_MIN);
+        let outcome = match judge_parity("text", Ok(text)) {
+            ParityOutcome::Trusted => judge_parity("image", Ok(image)),
+            other => other,
+        };
         let mut g = ParityGuard::default();
-        g.record(text_parity(&three(0.0), &three(0.2)));
-        assert_eq!(g.route(), TextRoute::Index); // 1/sqrt(1.04) = 0.98
+        let w = g.record(outcome).expect("warning");
+        assert!(w.contains("text parity"), "{w}");
+        assert!(g.cpu_only());
+    }
+
+    #[test]
+    fn processor_only_and_low_profile_spawn_on_the_cpu() {
+        let mut e = LlamaEmbedder::new(
+            PathBuf::from(r"C:\nonexistent-winseek-root"),
+            Manifest::embedded(),
+        );
+        assert!(!e.cpu_only());
+        assert_eq!(e.spawn_profile(), Profile::Balanced);
+        assert!(e.documents_on_gpu());
+        e.set_processor_only(true);
+        assert!(e.cpu_only());
+        assert_eq!(e.spawn_profile(), Profile::Low);
+        assert!(
+            !e.documents_on_gpu(),
+            "documents go through the CPU query server"
+        );
+        // The setting overrides a fast profile too.
+        e.set_profile(Profile::Fast);
+        assert_eq!(e.spawn_profile(), Profile::Low);
+        assert!(e.cpu_only());
+        e.set_processor_only(false);
+        assert!(!e.cpu_only());
+        assert_eq!(e.spawn_profile(), Profile::Fast);
+        // Light already runs the index server on the CPU.
+        e.set_profile(Profile::Low);
+        assert!(e.cpu_only());
+        assert!(!e.documents_on_gpu());
+        assert_eq!(e.spawn_profile(), Profile::Low);
+    }
+
+    #[test]
+    fn a_parity_fallback_switches_spawns_to_the_cpu() {
+        let mut e = LlamaEmbedder::new(
+            PathBuf::from(r"C:\nonexistent-winseek-root"),
+            Manifest::embedded(),
+        );
+        assert!(e.parity.record(judge_parity("text", Ok(0.5))).is_some());
+        assert!(e.cpu_only());
+        assert_eq!(e.spawn_profile(), Profile::Low);
+        assert!(!e.documents_on_gpu());
     }
 
     #[test]

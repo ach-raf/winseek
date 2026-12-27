@@ -169,6 +169,7 @@ let rerankOn = params.get("reranker") === "on";
 let rerankWarmAt = 0; // when it was switched on (it "warms up" for a couple of seconds)
 let lastParseAt: number | null = null; // when the parser server was last used (it unloads after IDLE_UNLOAD_S)
 let mockProfile: Profile = "balanced";
+let mockProcessorOnly = false;
 let modelsInstalled = params.get("models") === "1";
 let autostart = true;
 /** The Settings row's update-progress listener, so ?update=1 can drive the download label. */
@@ -1231,6 +1232,8 @@ export const mockBackend: Backend = {
   },
   async getProfile() { await sleep(20); return mockProfile; },
   async setProfile(profile) { await sleep(40); mockProfile = profile; return mockProfile; },
+  async getProcessorOnly() { await sleep(15); return mockProcessorOnly; },
+  async setProcessorOnly(on) { await sleep(30); mockProcessorOnly = on; return mockProcessorOnly; },
   async previewPdfBoxes(path, page, query) {
     await sleep(30);
     const e = DB.find((x) => x.path === path);

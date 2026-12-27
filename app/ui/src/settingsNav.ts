@@ -83,6 +83,7 @@ export const SETTING_INDEX: SettingEntry[] = [
   { id: "model-parser", section: "meaning", title: "Document parser", keywords: "download parser documents ocr pages scan install" },
   { id: "model-reranker", section: "meaning", title: "Result refiner", keywords: "refine rerank reranker results better match optional download install" },
   { id: "profile", section: "meaning", title: "Background work", keywords: "performance profile light balanced fast gpu vram memory graphics" },
+  { id: "processor-only", section: "meaning", title: "Run on the processor", keywords: "cpu processor gpu graphics card embedder embedding disable acceleration" },
   { id: "rebuild", section: "meaning", title: "Rebuild meaning index", keywords: "re-index reindex delete embeddings forget index again maintenance" },
   { id: "l-apps", section: "launcher", title: "Installed apps", keywords: "apps start menu store programs launcher find" },
   { id: "l-settings", section: "launcher", title: "Windows settings", keywords: "settings pages control panel launcher" },

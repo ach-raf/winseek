@@ -813,6 +813,10 @@ export interface Backend {
   getProfile(): Promise<Profile>;
   /** Saves and applies; resolves to what was saved. */
   setProfile(profile: Profile): Promise<Profile>;
+  /** "Run the embedding models on the processor": never use the graphics card for embeddings. */
+  getProcessorOnly(): Promise<boolean>;
+  /** Saves and applies the processor-only setting; resolves to what was saved. */
+  setProcessorOnly(on: boolean): Promise<boolean>;
   /** One PDF page (1-based) rendered about `width` px wide; PNG (or SVG in the mock) as a Blob. */
   previewPdfPage(path: string, page: number, width: number): Promise<Blob>;
   /** Where the query words sit on one PDF page's text layer (fractions 0-1), for hits with no stored boxes. */
