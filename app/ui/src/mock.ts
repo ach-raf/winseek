@@ -6,7 +6,7 @@ import { buildSynth, synthIndex } from "./mockSynth";
 import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
 import { presetOf, type Behavior, type BehaviorState } from "./windowBehavior";
-import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
+import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, ImportReport, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 const WORDS = ["invoice","report","budget","holiday","photo","screenshot","meeting","notes","draft","final","contract","resume","backup","project","design","summer","winter","family","tax","receipt","presentation","analysis","readme","config","archive","setup","installer","demo","logo","icon","paris","tokyo","berlin","wedding","birthday","lecture","thesis","model","dataset","export"];
 const EXTS: [string, number][] = [["jpg",1],["png",1],["heic",1],["pdf",2],["docx",2],["xlsx",2],["txt",2],["md",2],["pptx",2],["mp4",3],["mkv",3],["mp3",4],["flac",4],["wav",4],["zip",0],["exe",0],["rs",0],["py",0],["json",0],["log",0]];
@@ -1351,6 +1351,16 @@ export const mockBackend: Backend = {
     void runDownload(groups ?? ["llama", "embedder", "pdfium", ...(includeParser ? ["parser" as const] : [])]);
   },
   async modelsCancel() { dlCancel = true; },
+  async modelsImport(): Promise<ImportReport | null> {
+    await sleep(350);
+    const imported: string[] = [];
+    for (const i of MOCK_ITEMS.filter((x) => x.group === "embedder" && !itemHave(x))) {
+      dlDone[i.name] = i.real;
+      imported.push(i.name);
+    }
+    modelsInstalled = coreHave();
+    return { imported, rejected: [] };
+  },
   async rerankSetEnabled(enabled): Promise<RerankSet> {
     await sleep(60);
     if (!rerankerHave()) throw new Error("The result refiner is not installed.");

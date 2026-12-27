@@ -46,6 +46,19 @@ export function rowAction(g: ModelGroup, installed: boolean, s: DownloadState): 
   return { kind: "download", bytes };
 }
 
+/** The Settings note after "Use files…": what was imported and which picked files did not match. */
+export function importNote(r: { imported: string[]; rejected: string[] }): { kind: "ok" | "warn"; text: string } {
+  const list = (xs: string[]) => xs.join(", ");
+  if (r.imported.length === 0) {
+    return r.rejected.length === 0
+      ? { kind: "ok", text: "Those files are already installed." }
+      : { kind: "warn", text: `No matching model files. Not recognized: ${list(r.rejected)}.` };
+  }
+  return r.rejected.length === 0
+    ? { kind: "ok", text: `Using files: ${list(r.imported)}.` }
+    : { kind: "warn", text: `Using files: ${list(r.imported)}. Not recognized: ${list(r.rejected)}.` };
+}
+
 const REFINER_CHIP: Record<RerankState, { text: string; cls: string }> = {
   off: { text: "Off", cls: "" },
   warming: { text: "Warming up", cls: " warm" },

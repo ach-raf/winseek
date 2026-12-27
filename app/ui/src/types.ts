@@ -182,6 +182,11 @@ export interface ModelsDone {
   ok: boolean;
   error: string | null;
 }
+/** Result of picking local model files: installed item names, and picked files that matched no pinned model. */
+export interface ImportReport {
+  imported: string[];
+  rejected: string[];
+}
 /** One volume of the name index, as the status page shows it. */
 export interface VolumeDetail {
   letter: string;
@@ -833,6 +838,8 @@ export interface Backend {
   modelsDownload(includeParser?: boolean, groups?: ModelGroup[]): Promise<void>;
   /** Aborts but keeps partial files; a later modelsDownload resumes. */
   modelsCancel(): Promise<void>;
+  /** Pick already-downloaded model files to verify and install; null when the picker was cancelled. */
+  modelsImport(): Promise<ImportReport | null>;
   /** Turns the optional result refiner on or off (graphics card only); resolves to its state after the change. */
   rerankSetEnabled(enabled: boolean): Promise<RerankSet>;
   /** Try the audio / video tool (ffmpeg) download again now. */

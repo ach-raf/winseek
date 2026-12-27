@@ -1,8 +1,10 @@
-//! Dev convenience: take a pinned file from a local folder instead of downloading it.
+//! Take pinned files from local folders instead of downloading them.
 //!
-//! Import folders come from `WINSEEK_MODELS_IMPORT` (`;`-separated) and from
-//! `<root>\models-import.txt` (one folder per line, `#` comments). A candidate must have the
-//! manifest's file name, size (when pinned) and SHA-256; it is hard-linked into place when the
+//! Import folders come from `WINSEEK_MODELS_IMPORT` (`;`-separated), `<root>\models-import.txt`
+//! (one folder per line, `#` comments) and the Settings "Use files…" picker (which passes the
+//! picked files and their folders). Folder candidates must have the manifest's file name; a
+//! directly picked file is matched by pinned size and SHA-256 whatever its name. Every candidate
+//! must carry the manifest's size (when pinned) and SHA-256; it is hard-linked into place when the
 //! folders share a volume, copied otherwise (via `.part` + rename, so a crash never leaves a
 //! truncated file).
 
@@ -60,8 +62,10 @@ fn find_named(dir: &Path, name: &str, depth: u32, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Put a verified copy of `name` at `dest` from one of `dirs`. Returns true when `dest` now holds
-/// the pinned file (also when it already did). Never errors: on any problem the caller downloads.
+/// Put a verified copy of `name` at `dest` from one of `dirs`. An entry of `dirs` may be a folder
+/// (searched for `name`, up to [`MAX_DEPTH`] levels down) or an explicit file (matched by pinned
+/// size and SHA-256 regardless of its name). Returns true when `dest` now holds the pinned file
+/// (also when it already did). Never errors: on any problem the caller downloads.
 pub fn import_file(
     dirs: &[PathBuf],
     name: &str,
@@ -72,19 +76,23 @@ pub fn import_file(
     if dirs.is_empty() || crate::manifest::is_unpinned(sha256) {
         return false;
     }
+    let ok_size = |p: &Path| size.is_none_or(|s| fs::metadata(p).is_ok_and(|m| m.len() == s));
     let ok_hash = |p: &Path| sha256_file(p).is_ok_and(|h| h.eq_ignore_ascii_case(sha256));
-    if dest.is_file()
-        && size.is_none_or(|s| fs::metadata(dest).is_ok_and(|m| m.len() == s))
-        && ok_hash(dest)
-    {
+    if dest.is_file() && ok_size(dest) && ok_hash(dest) {
         return true;
     }
     let mut cands = Vec::new();
     for d in dirs {
-        find_named(d, name, 0, &mut cands);
+        if d.is_file() {
+            // A picked file may have been renamed by the browser; the pinned hash identifies it.
+            cands.push(d.clone());
+        } else {
+            find_named(d, name, 0, &mut cands);
+        }
     }
     for c in cands {
-        if size.is_some_and(|s| fs::metadata(&c).map_or(true, |m| m.len() != s)) || !ok_hash(&c) {
+        // Never move `dest` onto itself (a picked corrupt copy sitting at the destination).
+        if c == dest || !ok_size(&c) || !ok_hash(&c) {
             continue;
         }
         if place(&c, dest).is_ok() {
@@ -181,6 +189,41 @@ mod tests {
         assert!(!import_file(&dirs, "m.gguf", None, "TODO-pin-in-CI", &d2));
         assert!(!import_file(&[], "m.gguf", None, &sha, &d2));
         assert!(!d2.exists());
+    }
+
+    #[test]
+    fn a_picked_file_matches_by_hash_even_when_renamed() {
+        let body = b"manually downloaded model bytes".to_vec();
+        let sha = sha256_hex(&body);
+        let src = tmp("picked");
+        let picked = src.join("renamed-by-browser.bin");
+        fs::write(&picked, &body).unwrap();
+        let dest = tmp("dest-picked").join("models").join("m.gguf");
+        assert!(import_file(
+            std::slice::from_ref(&picked),
+            "m.gguf",
+            Some(body.len() as u64),
+            &sha,
+            &dest
+        ));
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        // A directly picked file with the wrong bytes is refused and leaves nothing behind.
+        let bad = src.join("bad.bin");
+        fs::write(&bad, b"not the pinned model").unwrap();
+        let d2 = tmp("dest-bad").join("m.gguf");
+        assert!(!import_file(&[bad], "m.gguf", None, &sha, &d2));
+        assert!(!d2.exists());
+        // Picking the destination itself (here holding corrupt bytes) must not delete it.
+        let corrupt_dest = tmp("dest-self").join("m.gguf");
+        fs::write(&corrupt_dest, b"corrupt").unwrap();
+        assert!(!import_file(
+            std::slice::from_ref(&corrupt_dest),
+            "m.gguf",
+            Some(body.len() as u64),
+            &sha,
+            &corrupt_dest
+        ));
+        assert!(corrupt_dest.exists(), "the picked file is never removed");
     }
 
     #[test]

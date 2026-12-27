@@ -9,10 +9,11 @@
 //! the next `models_download` resumes. Settings fetches one component at a time (`groups`), which
 //! is also how a failed automatic download is retried and the parser added after the first run.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -119,9 +120,114 @@ fn zip_name(url: &str) -> String {
     url.rsplit('/').next().unwrap_or(url).to_string()
 }
 
+/// Verification result per model path: (length, modified time, SHA-256). Keeps `models_plan`
+/// (called when Settings opens and by the automatic first-run check) from re-hashing
+/// multi-gigabyte models that did not change since the last verification.
+fn verified_models() -> &'static Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, String)>> {
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, String)>>> =
+        OnceLock::new();
+    VERIFIED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// True when `path` holds exactly the pinned model file: same length and matching SHA-256.
+/// A truncated or corrupted model is therefore not "present": the next plan offers it again and
+/// the download / import replaces it.
+fn model_present(path: &Path, size: u64, sha256: &str) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != size {
+        return false;
+    }
+    if winseek_llama::manifest::is_unpinned(sha256) {
+        return true;
+    }
+    let modified = meta.modified().ok();
+    if let Some((len, mtime, sha)) = locked(verified_models()).get(path) {
+        if *len == size && *mtime == modified && sha.eq_ignore_ascii_case(sha256) {
+            return true;
+        }
+    }
+    match winseek_llama::sha256_file(path) {
+        Ok(actual) if actual.eq_ignore_ascii_case(sha256) => {
+            if modified.is_some() {
+                locked(verified_models()).insert(path.to_path_buf(), (size, modified, actual));
+            }
+            true
+        }
+        Ok(actual) => {
+            eprintln!(
+                "winseek: model file {} does not match its pinned SHA-256 (got {actual}); it will be fetched again",
+                path.display()
+            );
+            locked(verified_models()).remove(path);
+            false
+        }
+        Err(e) => {
+            eprintln!(
+                "winseek: could not verify model file {}: {e}",
+                path.display()
+            );
+            false
+        }
+    }
+}
+
+/// (Settings row label, manifest file) for the embedder's default model files.
+fn embedder_models(manifest: &Manifest) -> Vec<(String, ModelFile)> {
+    let mut out = Vec::new();
+    if let Some(entry) = manifest.model(embedder::MODEL_ID, ModelProfile::Default) {
+        for f in &entry.files {
+            let name = match f.role {
+                ModelRole::Model => "EmbeddingGemma-2 model",
+                ModelRole::Mmproj => "EmbeddingGemma-2 vision projector",
+                ModelRole::Layout => continue, // never part of the embedder
+            };
+            out.push((name.into(), f.clone()));
+        }
+    }
+    out
+}
+
+/// (Settings row label, manifest file) for the document parser (model, projector, layout).
+fn parser_models(manifest: &Manifest) -> Vec<(String, ModelFile)> {
+    let mut out = Vec::new();
+    if let Some(entry) = manifest.model(parser::MODEL_ID, ModelProfile::Default) {
+        for f in &entry.files {
+            let name = match f.role {
+                ModelRole::Model => "Document parser model",
+                ModelRole::Mmproj => "Document parser vision projector",
+                ModelRole::Layout => "Layout model (PP-DocLayoutV4)",
+            };
+            out.push((name.into(), f.clone()));
+        }
+    }
+    out
+}
+
+/// (Settings row label, manifest file) for the optional reranker model.
+fn reranker_models(manifest: &Manifest) -> Vec<(String, ModelFile)> {
+    let mut out = Vec::new();
+    if let Some(entry) = manifest.model(reranker::MODEL_ID, ModelProfile::Default) {
+        for f in entry.files.iter().filter(|f| f.role == ModelRole::Model) {
+            out.push(("Reranker model".into(), f.clone()));
+        }
+    }
+    out
+}
+
+/// Every pinned model file the app can put in the models folder (embedder, parser, reranker).
+fn all_model_files(manifest: &Manifest) -> Vec<(String, ModelFile)> {
+    let mut out = embedder_models(manifest);
+    out.extend(parser_models(manifest));
+    out.extend(reranker_models(manifest));
+    out
+}
+
 /// Everything the default setup needs, in download order, with what is already on disk.
 fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
     let mut out = Vec::new();
+    let dir = embedder::models_dir(root);
     if let Some(asset) = manifest.asset(backend) {
         let present = resolve_exe(root, manifest, backend).is_some();
         let mut push = |name: String, url: &str, bytes: Option<u64>| {
@@ -151,25 +257,18 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
             push("CUDA runtime libraries".into(), &e.url, e.size);
         }
     }
-    if let Some(entry) = manifest.model(embedder::MODEL_ID, ModelProfile::Default) {
-        let dir = embedder::models_dir(root);
-        for f in &entry.files {
-            let name = match f.role {
-                ModelRole::Model => "EmbeddingGemma-2 model",
-                ModelRole::Mmproj => "EmbeddingGemma-2 vision projector",
-                ModelRole::Layout => continue, // never part of the embedder
-            };
-            out.push(Job {
-                item: PlanItem {
-                    name: name.into(),
-                    bytes: Some(f.size),
-                    present: dir.join(f.file_name()).is_file(),
-                    optional: false,
-                    group: Group::Embedder,
-                },
-                source: Source::Model(f.clone()),
-            });
-        }
+    for (name, f) in embedder_models(manifest) {
+        let present = model_present(&dir.join(f.file_name()), f.size, &f.sha256);
+        out.push(Job {
+            item: PlanItem {
+                name,
+                bytes: Some(f.size),
+                present,
+                optional: false,
+                group: Group::Embedder,
+            },
+            source: Source::Model(f),
+        });
     }
     let pd = &manifest.pdfium;
     out.push(Job {
@@ -189,25 +288,18 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
             file: zip_name(&pd.url),
         },
     });
-    if let Some(entry) = manifest.model(parser::MODEL_ID, ModelProfile::Default) {
-        let dir = embedder::models_dir(root);
-        for f in &entry.files {
-            let name = match f.role {
-                ModelRole::Model => "Document parser model",
-                ModelRole::Mmproj => "Document parser vision projector",
-                ModelRole::Layout => "Layout model (PP-DocLayoutV4)",
-            };
-            out.push(Job {
-                item: PlanItem {
-                    name: name.into(),
-                    bytes: Some(f.size),
-                    present: dir.join(f.file_name()).is_file(),
-                    optional: true,
-                    group: Group::Parser,
-                },
-                source: Source::Model(f.clone()),
-            });
-        }
+    for (name, f) in parser_models(manifest) {
+        let present = model_present(&dir.join(f.file_name()), f.size, &f.sha256);
+        out.push(Job {
+            item: PlanItem {
+                name,
+                bytes: Some(f.size),
+                present,
+                optional: true,
+                group: Group::Parser,
+            },
+            source: Source::Model(f),
+        });
     }
     if let Some(ort) = &manifest.onnxruntime {
         let bytes = ort.size + ort.directml.as_ref().map_or(0, |d| d.size);
@@ -222,20 +314,18 @@ fn jobs(root: &Path, manifest: &Manifest, backend: Backend) -> Vec<Job> {
             source: Source::OnnxRuntime,
         });
     }
-    if let Some(entry) = manifest.model(reranker::MODEL_ID, ModelProfile::Default) {
-        let dir = embedder::models_dir(root);
-        for f in entry.files.iter().filter(|f| f.role == ModelRole::Model) {
-            out.push(Job {
-                item: PlanItem {
-                    name: "Reranker model".into(),
-                    bytes: Some(f.size),
-                    present: dir.join(f.file_name()).is_file(),
-                    optional: true,
-                    group: Group::Reranker,
-                },
-                source: Source::Model(f.clone()),
-            });
-        }
+    for (name, f) in reranker_models(manifest) {
+        let present = model_present(&dir.join(f.file_name()), f.size, &f.sha256);
+        out.push(Job {
+            item: PlanItem {
+                name,
+                bytes: Some(f.size),
+                present,
+                optional: true,
+                group: Group::Reranker,
+            },
+            source: Source::Model(f),
+        });
     }
     out
 }
@@ -352,13 +442,17 @@ pub fn run_download(
         last: None,
     });
     let emit = Mutex::new(emit);
-    let err = |e: LlamaError| e.to_string();
     // `force` bypasses the throttle (item boundaries must always be seen).
     let send = |ev: ProgressEvent, force: bool| {
         if force || locked(&throttle).allow(Instant::now()) {
             (locked(&emit))(ev);
         }
     };
+    // One item failing (a dead mirror, a corrupt file) must not leave the other files unattempted;
+    // every failure is collected and reported together once the pass is done. Cancelling aborts
+    // at once with the historical "cancelled" error.
+    let mut errors: Vec<String> = Vec::new();
+    let mut parser_ok = true;
 
     let llama: Vec<&Job> = jobs
         .iter()
@@ -386,16 +480,19 @@ pub fn run_download(
                 .find(|j| matches!(&j.source, Source::Llama { file: f } if f == file))
                 .map(|j| j.item.name.clone())
         };
-        install_llama_with(root, manifest, backend, opts, &mut |file, p| {
+        match install_llama_with(root, manifest, backend, opts, &mut |file, p| {
             if let Some(name) = name_of(file) {
                 let ev = locked(&tracker).update(&name, p);
                 send(ev, false);
             }
-        })
-        .map_err(err)?;
-        for j in &llama {
-            let ev = locked(&tracker).finish(&j.item.name);
-            send(ev, true);
+        }) {
+            Ok(_) => {
+                for j in &llama {
+                    let ev = locked(&tracker).finish(&j.item.name);
+                    send(ev, true);
+                }
+            }
+            Err(e) => note_download_error(&mut errors, "llama.cpp", e)?,
         }
     }
     let dir = embedder::models_dir(root);
@@ -418,7 +515,7 @@ pub fn run_download(
             send(ev, true);
             continue;
         }
-        fetch_with(
+        let fetched = fetch_with(
             &f.urls(),
             &dir.join(f.file_name()),
             &f.sha256,
@@ -427,10 +524,19 @@ pub fn run_download(
                 let ev = locked(&tracker).update(&name, p);
                 send(ev, false);
             },
-        )
-        .map_err(err)?;
-        let ev = locked(&tracker).finish(&name);
-        send(ev, true);
+        );
+        match fetched {
+            Ok(()) => {
+                let ev = locked(&tracker).finish(&name);
+                send(ev, true);
+            }
+            Err(e) => {
+                if j.item.group == Group::Parser {
+                    parser_ok = false;
+                }
+                note_download_error(&mut errors, &name, e)?;
+            }
+        }
     }
     for j in &jobs {
         let Source::Pdfium { file } = &j.source else {
@@ -445,15 +551,18 @@ pub fn run_download(
             .join("downloads")
             .join(format!("pdfium-{}-{file}", pd.build));
         import_file(import, file, Some(pd.size), &pd.sha256, &tgz);
-        install_pdfium_with(root, manifest, opts, &mut |f, p| {
+        match install_pdfium_with(root, manifest, opts, &mut |f, p| {
             if f == file {
                 let ev = locked(&tracker).update(&name, p);
                 send(ev, false);
             }
-        })
-        .map_err(err)?;
-        let ev = locked(&tracker).finish(&name);
-        send(ev, true);
+        }) {
+            Ok(_) => {
+                let ev = locked(&tracker).finish(&name);
+                send(ev, true);
+            }
+            Err(e) => note_download_error(&mut errors, &name, e)?,
+        }
     }
     for j in &jobs {
         let Source::OnnxRuntime = &j.source else {
@@ -464,12 +573,16 @@ pub fn run_download(
         }
         let name = j.item.name.clone();
         let Some(ort) = manifest.onnxruntime.as_ref() else {
-            return Err("manifest has no onnxruntime entry".into());
+            let msg = format!("{name}: manifest has no onnxruntime entry");
+            eprintln!("winseek: download failed for {name}: manifest has no onnxruntime entry");
+            errors.push(msg);
+            parser_ok = false;
+            continue;
         };
         let total = j.item.bytes;
         let dm_name = ort.directml.as_ref().map(|d| zip_name(&d.url).to_string());
         let ort_size = ort.size;
-        install_onnxruntime_with(root, manifest, opts, &mut |file, p| {
+        match install_onnxruntime_with(root, manifest, opts, &mut |file, p| {
             // Two packages, one plan item: the second file's progress continues after the first.
             let offset = if dm_name.as_deref() == Some(file) {
                 ort_size
@@ -484,14 +597,35 @@ pub fn run_download(
                 },
             );
             send(ev, false);
-        })
-        .map_err(err)?;
-        let ev = locked(&tracker).finish(&name);
-        send(ev, true);
+        }) {
+            Ok(_) => {
+                let ev = locked(&tracker).finish(&name);
+                send(ev, true);
+            }
+            Err(e) => {
+                parser_ok = false;
+                note_download_error(&mut errors, &name, e)?;
+            }
+        }
     }
-    if groups.contains(&Group::Parser) {
+    if groups.contains(&Group::Parser) && parser_ok {
         cleanup_old_parser_files(root);
     }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+/// Record one item's download failure and keep going with the other items; cancellation aborts
+/// the whole run at once.
+fn note_download_error(errors: &mut Vec<String>, name: &str, e: LlamaError) -> Result<(), String> {
+    if matches!(e, LlamaError::Cancelled) {
+        return Err("cancelled".into());
+    }
+    eprintln!("winseek: download failed for {name}: {e}");
+    errors.push(format!("{name}: {e}"));
     Ok(())
 }
 
@@ -821,6 +955,174 @@ pub fn models_cancel(m: State<'_, Models>) {
     m.cancel.store(true, Ordering::SeqCst);
 }
 
+// ---------------------------------------------------------------- manual file import
+
+/// What the Settings "Use files…" picker did.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
+pub struct ImportReport {
+    /// Plan item names that are installed now, from the picked files.
+    pub imported: Vec<String>,
+    /// Names of picked files that match no pinned model file (wrong file or wrong version).
+    pub rejected: Vec<String>,
+}
+
+/// Put already-downloaded pinned model files in place from `sources` (picked files, their folders
+/// and the configured import folders). Only pinned model files are considered; files with the
+/// wrong size or SHA-256 are refused. `picked` is only used to report unrecognised selections.
+fn import_models(
+    root: &Path,
+    manifest: &Manifest,
+    picked: &[PathBuf],
+    sources: &[PathBuf],
+) -> ImportReport {
+    let dir = embedder::models_dir(root);
+    let files = all_model_files(manifest);
+    let mut report = ImportReport::default();
+    for (name, f) in &files {
+        let dest = dir.join(f.file_name());
+        if model_present(&dest, f.size, &f.sha256) {
+            continue;
+        }
+        if import_file(sources, f.file_name(), Some(f.size), &f.sha256, &dest) {
+            eprintln!("winseek: imported {name} from a local file");
+            report.imported.push(name.clone());
+        }
+    }
+    // Explain selections that could never match: wrong file, wrong version, or not a model file.
+    for p in picked {
+        if !p.is_file() {
+            continue;
+        }
+        let size = std::fs::metadata(p).map(|m| m.len()).ok();
+        let known = match size {
+            Some(s) if files.iter().any(|(_, f)| f.size == s) => {
+                match winseek_llama::sha256_file(p) {
+                    Ok(h) => files
+                        .iter()
+                        .any(|(_, f)| f.size == s && h.eq_ignore_ascii_case(&f.sha256)),
+                    Err(e) => {
+                        eprintln!("winseek: could not read picked file {}: {e}", p.display());
+                        false
+                    }
+                }
+            }
+            _ => false,
+        };
+        if !known {
+            report.rejected.push(
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.display().to_string()),
+            );
+        }
+    }
+    report
+}
+
+/// Native multi-select file picker for already-downloaded model files. Runs on the main thread
+/// with COM initialised (`crate::shell::on_main`); `None` when the user cancels.
+fn pick_model_files(
+    hwnd: windows::Win32::Foundation::HWND,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    use windows::core::{HRESULT, PCWSTR};
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST,
+        FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    };
+    const CANCELLED: HRESULT = HRESULT(0x8007_04C7u32 as i32);
+    // SAFETY: COM is initialised on this (main) thread; every pointer comes from the dialog and
+    // the display-name buffer is freed exactly once right after it is read.
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)
+            .map_err(|e| format!("file picker: {e}"))?;
+        let options = dialog
+            .GetOptions()
+            .map_err(|e| format!("file picker: {e}"))?;
+        dialog
+            .SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST)
+            .map_err(|e| format!("file picker: {e}"))?;
+        let title = crate::shell::wide("Choose model files to use");
+        let _ = dialog.SetTitle(PCWSTR(title.as_ptr()));
+        match dialog.Show(Some(hwnd)) {
+            Ok(()) => {}
+            Err(e) if e.code() == CANCELLED => {
+                eprintln!("winseek: model file picker cancelled");
+                return Ok(None);
+            }
+            Err(e) => return Err(format!("file picker: {e}")),
+        }
+        let results = dialog
+            .GetResults()
+            .map_err(|e| format!("file picker: {e}"))?;
+        let count = results
+            .GetCount()
+            .map_err(|e| format!("file picker: {e}"))?;
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let item = results
+                .GetItemAt(i)
+                .map_err(|e| format!("file picker: {e}"))?;
+            let name = item
+                .GetDisplayName(SIGDN_FILESYSPATH)
+                .map_err(|e| format!("file picker: {e}"))?;
+            let path = name.to_string().map_err(|e| format!("file picker: {e}"));
+            CoTaskMemFree(Some(name.0.cast()));
+            out.push(PathBuf::from(path?));
+        }
+        eprintln!("winseek: model file picker chose {} file(s)", out.len());
+        Ok(Some(out))
+    }
+}
+
+/// Settings "Use files…": pick already-downloaded model files and verify/place them instead of
+/// downloading. Returns `None` when the picker was cancelled.
+#[tauri::command]
+pub async fn models_import(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<ImportReport>, String> {
+    if app.state::<Models>().running.load(Ordering::SeqCst) {
+        return Err("A download is already running.".into());
+    }
+    let picked = crate::shell::on_main(&app, move || {
+        let hwnd = crate::shell::window_hwnd(&window)?;
+        pick_model_files(hwnd)
+    })?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let root = tier1::data_root().ok_or("LOCALAPPDATA is not set")?;
+    let worker = app.state::<tier1::Handle>().get().ok();
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        let manifest = Manifest::embedded();
+        let mut sources = configured_dirs(&root);
+        for p in &picked {
+            // Picked files come first (they match by hash even when renamed); their folder is
+            // searched too so siblings picked in one go are found without selecting each one.
+            let parents: Vec<PathBuf> = if p.is_file() {
+                p.parent().map(Path::to_path_buf).into_iter().collect()
+            } else {
+                Vec::new()
+            };
+            for s in std::iter::once(p.clone()).chain(parents) {
+                if !sources.contains(&s) {
+                    sources.push(s);
+                }
+            }
+        }
+        import_models(&root, &manifest, &picked, &sources)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !report.imported.is_empty() {
+        if let Some(t) = &worker {
+            t.kick(); // leave models_missing now instead of at the next 30 s poll
+        }
+    }
+    Ok(Some(report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,10 +1228,188 @@ mod tests {
         let present: Vec<_> = p.items.iter().map(|i| i.present).collect();
         assert_eq!(
             present,
-            [true, true, false, false, false, false, false, false, false]
+            [true, false, false, false, false, false, false, false, false],
+            "a same-named file with the wrong size/hash (here b\"x\") is not installed"
         );
-        assert_eq!(p.total_bytes_missing, 554_821_024 + 3_733_154);
+        let models_bytes: u64 = man
+            .model(embedder::MODEL_ID, ModelProfile::Default)
+            .unwrap()
+            .files
+            .iter()
+            .map(|f| f.size)
+            .sum();
+        assert_eq!(p.total_bytes_missing, models_bytes + man.pdfium.size);
         assert!(!p.size_unknown);
+    }
+
+    #[test]
+    fn present_model_requires_size_and_hash() {
+        let (a, b) = (vec![7u8; 5000], vec![9u8; 3000]);
+        let man = test_manifest("http://127.0.0.1:1", &a, &b);
+        let d = tempfile::tempdir().unwrap();
+        let dir = embedder::models_dir(d.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let (m, p) = embedder::model_paths(&man, &dir).unwrap();
+        let present = |root: &Path| -> Vec<bool> {
+            build_plan(root, &man, &det(Backend::Cpu), false)
+                .items
+                .iter()
+                .filter(|i| i.group == Group::Embedder)
+                .map(|i| i.present)
+                .collect()
+        };
+        assert_eq!(present(d.path()), [false, false]);
+        std::fs::write(&m, &a).unwrap();
+        std::fs::write(&p, &b).unwrap();
+        assert_eq!(present(d.path()), [true, true], "size and hash match");
+        // Truncated file: the size alone rules it out.
+        std::fs::write(&m, &a[..100]).unwrap();
+        assert_eq!(
+            present(d.path()),
+            [false, true],
+            "a truncated model is missing"
+        );
+        // Same size, wrong bytes: the hash rules it out and the verification cache is not fooled.
+        std::fs::write(&m, &a).unwrap();
+        assert_eq!(present(d.path()), [true, true]);
+        std::thread::sleep(Duration::from_millis(20));
+        let mut corrupt = a.clone();
+        corrupt[0] ^= 0xff;
+        std::fs::write(&m, &corrupt).unwrap();
+        assert_eq!(
+            present(d.path()),
+            [false, true],
+            "a corrupt model is missing"
+        );
+    }
+
+    #[test]
+    fn corrupt_model_file_is_redownloaded() {
+        let (a, b) = (vec![7u8; 6000], vec![9u8; 4000]);
+        let base = serve(
+            vec![
+                ("/m.gguf", a.clone()),
+                ("/p.gguf", b.clone()),
+                ("/pdfium.tgz", pdfium_tgz()),
+            ],
+            2,
+        );
+        let man = test_manifest(&base, &a, &b);
+        let d = tempfile::tempdir().unwrap();
+        let dir = embedder::models_dir(d.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let (m, p) = embedder::model_paths(&man, &dir).unwrap();
+        // Same name and size as the pinned model, wrong contents.
+        std::fs::write(&m, vec![1u8; a.len()]).unwrap();
+        std::fs::write(&p, &b).unwrap();
+        let mut evs = Vec::new();
+        run_download(
+            d.path(),
+            &man,
+            Backend::Cpu,
+            &DEFAULT_GROUPS,
+            &[],
+            &quick(None),
+            Duration::ZERO,
+            &mut |e| evs.push(e),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(&m).unwrap(),
+            a,
+            "the corrupt model is replaced"
+        );
+        assert_eq!(std::fs::read(&p).unwrap(), b, "the good model is kept");
+        assert!(
+            evs.iter()
+                .all(|e| e.item != "EmbeddingGemma-2 vision projector"),
+            "the present projector was not fetched"
+        );
+    }
+
+    #[test]
+    fn one_failed_file_does_not_stop_the_others() {
+        let (a, b) = (vec![7u8; 4000], vec![9u8; 3000]);
+        // m.gguf is not served (404); p.gguf and pdfium still are.
+        let base = serve(vec![("/p.gguf", b.clone()), ("/pdfium.tgz", pdfium_tgz())], 3);
+        let man = test_manifest(&base, &a, &b);
+        let d = tempfile::tempdir().unwrap();
+        let r = run_download(
+            d.path(),
+            &man,
+            Backend::Cpu,
+            &DEFAULT_GROUPS,
+            &[],
+            &quick(None),
+            Duration::ZERO,
+            &mut |_| {},
+        );
+        let err = r.unwrap_err();
+        assert!(
+            err.contains("EmbeddingGemma-2 model") && err.contains("404"),
+            "the failure names the file: {err}"
+        );
+        let (m, p) = embedder::model_paths(&man, &embedder::models_dir(d.path())).unwrap();
+        assert!(!m.exists(), "the failed file stays missing");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b,
+            "the later model file still downloaded"
+        );
+        assert!(
+            winseek_llama::install::pdfium_path(d.path(), &man.pdfium).is_file(),
+            "pdfium still installed"
+        );
+    }
+
+    #[test]
+    fn manual_import_verifies_and_places_files() {
+        let (a, b) = (vec![7u8; 4000], vec![9u8; 3000]);
+        let man = test_manifest("http://127.0.0.1:1", &a, &b);
+        let d = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        // One renamed file matched by hash; its folder also holds the projector under its pinned name.
+        let picked_a = src.path().join("renamed-model.bin");
+        std::fs::write(&picked_a, &a).unwrap();
+        std::fs::write(src.path().join("p.gguf"), &b).unwrap();
+        let notes = src.path().join("notes.txt");
+        std::fs::write(&notes, b"not a model").unwrap();
+        let picked = vec![picked_a.clone(), notes];
+        let mut sources = picked.clone();
+        sources.push(src.path().to_path_buf());
+        let r = import_models(d.path(), &man, &picked, &sources);
+        assert_eq!(
+            r.imported,
+            ["EmbeddingGemma-2 model", "EmbeddingGemma-2 vision projector"]
+        );
+        assert_eq!(r.rejected, ["notes.txt"]);
+        let (m, p) = embedder::model_paths(&man, &embedder::models_dir(d.path())).unwrap();
+        assert_eq!(
+            (std::fs::read(&m).unwrap(), std::fs::read(&p).unwrap()),
+            (a.clone(), b.clone())
+        );
+        // Already installed: a second pick imports nothing and rejects nothing.
+        let ok_picked = vec![picked_a, src.path().join("p.gguf")];
+        let again = import_models(d.path(), &man, &ok_picked, &sources);
+        assert_eq!(again, ImportReport::default(), "nothing new to import");
+        // A corrupt file carrying a pinned name is refused, never placed.
+        let d2 = tempfile::tempdir().unwrap();
+        let bad_dir = tempfile::tempdir().unwrap();
+        let bad = bad_dir.path().join("m.gguf");
+        std::fs::write(&bad, vec![1u8; a.len()]).unwrap();
+        let refused = import_models(
+            d2.path(),
+            &man,
+            std::slice::from_ref(&bad),
+            std::slice::from_ref(&bad),
+        );
+        assert!(refused.imported.is_empty());
+        assert_eq!(refused.rejected, ["m.gguf"]);
+        let (m2, _) = embedder::model_paths(&man, &embedder::models_dir(d2.path())).unwrap();
+        assert!(
+            !m2.exists(),
+            "a file with the wrong hash is not installed"
+        );
     }
 
     #[test]

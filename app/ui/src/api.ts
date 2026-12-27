@@ -1,6 +1,6 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
 import type { Behavior, BehaviorState } from "./windowBehavior";
-import type { Backend, Catalog, CleanupPreview, CleanupReport, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
+import type { Backend, Catalog, CleanupPreview, CleanupReport, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, ImportReport, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 interface TauriGlobal {
   core: {
@@ -112,6 +112,7 @@ function tauriBackend(t: TauriGlobal): Backend {
     modelsPlan: () => inv<ModelsPlan>("models_plan"),
     modelsDownload: (includeParser, groups) => inv("models_download", { includeParser: !!includeParser, groups: groups ?? null }),
     modelsCancel: () => inv("models_cancel"),
+    modelsImport: () => inv<ImportReport | null>("models_import"),
     rerankSetEnabled: (enabled) => inv<RerankSet>("rerank_set_enabled", { enabled }),
     ffmpegRetry: () => inv("ffmpeg_retry"),
     onModelsProgress: (cb) => t.event.listen<ModelsProgress>("models-progress", (e) => cb(e.payload)),

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent, type ReactNode } from "react";
 import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, DictProgress, Hotkeys, IgnoreList, LaunchCfg, LaunchCounts, McpPath, ModelGroup, Profile, SourceCfg, SourceRow, StatusModels, StatusReranker, Tier1Status, UpdateCheck, UpdateProgress } from "./types";
 import { cleanPath, useSessionState, useStoredValue, type Models } from "./hooks";
-import { refinerView, rowAction, type RowAction } from "./modelRows";
+import { importNote, refinerView, rowAction, type RowAction } from "./modelRows";
 import { argsPreview, pathNote, snippets } from "./agentLogic";
 import { Bar, IndexRow, Models as ModelsPane, Names, ParseCacheRow, RebuildRow, StatusMeaning, useStatusPage } from "./Status";
 import { errText, formatDate, formatDuration, formatPages, formatRate, formatSize } from "./format";
@@ -516,6 +516,8 @@ function Meaning({ backend, t1, models, onPause, onSetup, onError }: {
   const [page, , reload] = useStatusPage(backend);
   const { refreshPlan, running } = models;
   const [rebuilding, setRebuilding] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [note, setNote] = useState<ReturnType<typeof importNote> | null>(null);
   const rebuild = useCallback(() => {
     setRebuilding(true);
     backend.tier1Rebuild().then(reload).catch(onError).finally(() => setRebuilding(false));
@@ -523,6 +525,19 @@ function Meaning({ backend, t1, models, onPause, onSetup, onError }: {
   const clearCache = useCallback(() => {
     backend.parseCacheClear().then(reload).catch(onError);
   }, [backend, reload, onError]);
+  const useFiles = useCallback(() => {
+    setImporting(true);
+    setNote(null);
+    backend.modelsImport()
+      .then((r) => {
+        if (!r) return; // the picker was closed: nothing to report
+        setNote(importNote(r));
+        refreshPlan();
+        if (r.imported.length > 0) reload();
+      })
+      .catch(onError)
+      .finally(() => setImporting(false));
+  }, [backend, refreshPlan, reload, onError]);
   useEffect(() => { refreshPlan(); }, [refreshPlan]);
   // A download that ends (or fails) shows its result right away, not at the next status poll.
   const wasRunning = useRef(running);
@@ -642,6 +657,16 @@ function Meaning({ backend, t1, models, onPause, onSetup, onError }: {
                 : "Optional. Search already works without it — this re-checks the top results for a closer match. Runs on the graphics card, about 0.5 GB."}
               {m.reranker.reason && <small className="rr-reason">{m.reranker.reason.charAt(0).toUpperCase() + m.reranker.reason.slice(1)}</small>}
             </ModelLine>
+            <div className="grow wrap" role="listitem">
+              <div className="gtxt">
+                <b>Already downloaded the files?</b>
+                <span>Pick the model files you saved to have winseek verify and use them instead of downloading.</span>
+                {note && <span className={note.kind === "warn" ? "bad" : undefined} role="status">{note.text}</span>}
+              </div>
+              <div className="gctl">
+                <button className="gbtn" onClick={useFiles} disabled={importing || running}>{importing ? "Checking files…" : "Use files…"}</button>
+              </div>
+            </div>
           </div>
         </section>
       )}

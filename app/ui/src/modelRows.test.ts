@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { refinerView, rowAction, type DownloadState } from "./modelRows.ts";
+import { importNote, refinerView, rowAction, type DownloadState } from "./modelRows.ts";
 import type { ModelsPlan, PlanItem } from "./types.ts";
 
 const item = (name: string, group: PlanItem["group"], bytes: number | null, present = false): PlanItem =>
@@ -70,6 +70,23 @@ test("rowAction: a failed download offers a retry on its own rows only", () => {
   assert.deepEqual(rowAction("parser", false, s), { kind: "download", bytes: 1600 });
   // the automatic download failed: the default rows offer the retry
   assert.equal(rowAction("embedder", false, { ...s, groups: null }).kind, "failed");
+});
+
+test("importNote: says what was imported and which picked files were not recognised", () => {
+  assert.deepEqual(importNote({ imported: ["EmbeddingGemma-2 model"], rejected: [] }), {
+    kind: "ok",
+    text: "Using files: EmbeddingGemma-2 model.",
+  });
+  assert.deepEqual(importNote({ imported: [], rejected: [] }), {
+    kind: "ok",
+    text: "Those files are already installed.",
+  });
+  const none = importNote({ imported: [], rejected: ["notes.txt"] });
+  assert.equal(none.kind, "warn");
+  assert.equal(none.text, "No matching model files. Not recognized: notes.txt.");
+  const mixed = importNote({ imported: ["A", "B"], rejected: ["x.gguf"] });
+  assert.equal(mixed.kind, "warn");
+  assert.equal(mixed.text, "Using files: A, B. Not recognized: x.gguf.");
 });
 
 test("refinerView: no graphics card = switch disabled, chip says so, even if it was asked on", () => {
