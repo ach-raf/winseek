@@ -437,7 +437,7 @@ impl ParsePass {
             return Input::Skip("changed");
         }
         if job.page == 0 {
-            let Some(bytes) = super::heic::normalize(&job.path, bytes) else {
+            let Some(bytes) = super::heic::normalize(&job.path, bytes, PARSE_LONG_SIDE) else {
                 return Input::Skip("no_heic_codec");
             };
             return match prepare_jpeg_long(&bytes, PARSE_LONG_SIDE) {

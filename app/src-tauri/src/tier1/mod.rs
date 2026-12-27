@@ -509,6 +509,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Text of a panic payload, for logs and per-file failure details.
+pub(crate) fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".into()
+    }
+}
+
+/// Run `f`, turning a panic into an error string instead of unwinding into a worker thread.
+pub(crate) fn catch_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|payload| panic_message(payload))
+}
+
 impl Tier1 {
     /// Build from parts (tests inject a fake embedder and an in-memory store).
     pub fn new(
@@ -1020,7 +1037,7 @@ impl Tier1 {
             }
         }
         let jpeg = if page == 0 {
-            let bytes = heic::normalize(path, bytes.clone())
+            let bytes = heic::normalize(path, bytes.clone(), PARSE_LONG_SIDE)
                 .ok_or("This HEIC photo cannot be decoded: the Windows HEIF codec is missing.")?;
             prepare_jpeg_long(&bytes, PARSE_LONG_SIDE)?
         } else {
@@ -1919,11 +1936,42 @@ fn worker_loop(t: Arc<Tier1>) {
     let mut parse_pass = ParsePass::default().with_live(t.parse_live.clone());
     let (mut prov_done, mut prov_tries) = (false, 0u32);
     let mut last_media_gate: Option<std::time::Instant> = None;
+    // One panic must not end indexing: report it, back off, and restart the pass loop.
+    loop {
+        match catch_panic(|| {
+            worker_run(
+                t.clone(),
+                &mut proc,
+                &mut parse_pass,
+                &mut prov_done,
+                &mut prov_tries,
+                &mut last_media_gate,
+            )
+        }) {
+            Ok(()) => {}
+            Err(msg) => {
+                let msg = format!("indexing worker panic: {msg}");
+                eprintln!("winseek: {msg}");
+                t.report_error(msg);
+                std::thread::sleep(ERROR_BACKOFF);
+            }
+        }
+    }
+}
+
+fn worker_run(
+    t: Arc<Tier1>,
+    proc: &mut Processor,
+    parse_pass: &mut ParsePass,
+    prov_done: &mut bool,
+    prov_tries: &mut u32,
+    last_media_gate: &mut Option<std::time::Instant>,
+) {
     loop {
         // Rows an older build parked for a missing ffmpeg return to the queue once one is usable.
         if last_media_gate.is_none_or(|i| i.elapsed() >= Duration::from_secs(10)) {
             proc.sync_media_gate(&t.store);
-            last_media_gate = Some(std::time::Instant::now());
+            *last_media_gate = Some(std::time::Instant::now());
         }
         let have_models = {
             let mut e = lock(&t.embedder);
@@ -1940,7 +1988,7 @@ fn worker_loop(t: Arc<Tier1>) {
         if have_models && proc.has_index_work(&t.store) {
             lock(&t.parser).unload();
         }
-        if have_models && !provenance_step(&t, &mut prov_done, &mut prov_tries) {
+        if have_models && !provenance_step(&t, prov_done, prov_tries) {
             t.nap(IDLE_POLL);
             continue;
         }

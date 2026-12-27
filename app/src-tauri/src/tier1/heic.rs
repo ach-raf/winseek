@@ -15,11 +15,12 @@ pub fn is_heic_path(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"))
 }
 
-/// The bytes the image pipeline should decode: HEIC/HEIF become JPEG, everything else is unchanged.
+/// The bytes the image pipeline should decode: HEIC/HEIF become a JPEG scaled to `long_side`
+/// while decoding, everything else is unchanged.
 /// `None` = a HEIC file the machine's codecs cannot decode.
-pub fn normalize(path: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
+pub fn normalize(path: &str, bytes: Vec<u8>, long_side: u32) -> Option<Vec<u8>> {
     if is_heic_path(path) {
-        to_jpeg(&bytes)
+        to_jpeg_scaled(&bytes, Some(long_side))
     } else {
         Some(bytes)
     }
@@ -169,11 +170,28 @@ mod tests {
 
     #[test]
     fn non_heic_is_untouched_and_garbage_heic_is_refused() {
-        assert_eq!(normalize("a.jpg", vec![1, 2, 3]), Some(vec![1, 2, 3]));
         assert_eq!(
-            normalize("a.heic", b"definitely not an image".to_vec()),
+            normalize("a.jpg", vec![1, 2, 3], 400),
+            Some(vec![1, 2, 3])
+        );
+        assert_eq!(
+            normalize("a.heic", b"definitely not an image".to_vec(), 400),
             None
         );
+    }
+
+    #[test]
+    fn normalize_scales_heic_to_the_requested_long_side() {
+        let img = image::RgbImage::from_fn(1600, 900, |x, y| {
+            image::Rgb([(x / 7) as u8, (y / 5) as u8, 90])
+        });
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let jpeg = normalize("fake.heic", png, 400).expect("WIC decodes and scales");
+        let back = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((back.width(), back.height()), (400, 225));
     }
 
     /// A big picture comes back already scaled: no full-size copy for the caller to hold.

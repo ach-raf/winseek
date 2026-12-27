@@ -58,29 +58,47 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 const MAX_PREP_THREADS: usize = 8;
 
 /// `items.map(f)` on up to [`MAX_PREP_THREADS`] below-normal-priority threads, order kept.
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+/// Each item is isolated: a panic becomes `Err(message)` for that item only, never re-panicking
+/// from a worker thread or aborting the batch.
+fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<Result<R, String>> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get().saturating_sub(1))
         .clamp(1, MAX_PREP_THREADS);
     if items.len() <= 1 || threads == 1 {
-        return items.iter().map(f).collect();
+        return items
+            .iter()
+            .map(|x| super::catch_panic(|| f(x)))
+            .collect();
     }
     let per = items.len().div_ceil(threads);
     std::thread::scope(|s| {
         let f = &f;
-        let parts: Vec<_> = items
+        let lens: Vec<usize> = items.chunks(per).map(<[T]>::len).collect();
+        let handles: Vec<_> = items
             .chunks(per)
             .map(|c| {
                 s.spawn(move || {
                     super::lower_thread_priority();
-                    c.iter().map(f).collect::<Vec<R>>()
+                    c.iter()
+                        .map(|x| super::catch_panic(|| f(x)))
+                        .collect::<Vec<Result<R, String>>>()
                 })
             })
             .collect();
-        parts
-            .into_iter()
-            .flat_map(|h| h.join().expect("prep thread panicked"))
-            .collect()
+        let mut out = Vec::with_capacity(items.len());
+        for (len, h) in lens.into_iter().zip(handles) {
+            match h.join() {
+                Ok(v) => out.extend(v),
+                Err(p) => {
+                    let msg = format!("prep thread panicked: {}", super::panic_message(p));
+                    out.extend((0..len).map(|_| Err(msg.clone())));
+                }
+            }
+        }
+        out
     })
 }
 
@@ -341,11 +359,17 @@ impl Processor {
                 return Err(String::new());
             }
             let hash = sha256_hex(&bytes);
-            // HEIC/HEIF: decoded by the Windows codec, the pipeline gets a JPEG (hash stays the file's).
-            let bytes = super::heic::normalize(&f.path, bytes)
+            // HEIC/HEIF: decoded by the Windows codec, the pipeline gets a scaled JPEG (hash stays the file's).
+            let bytes = super::heic::normalize(&f.path, bytes, winseek_llama::prep::LONG_SIDE)
                 .ok_or_else(|| "@no_heic_codec".to_string())?;
             Ok((bytes, hash))
-        });
+        })
+        .into_iter()
+        .map(|r| match r {
+            Ok(inner) => inner,
+            Err(msg) => Err(format!("panic: {msg}")),
+        })
+        .collect();
         let mut todo: Vec<(PendingFile, Vec<u8>, String)> = Vec::new();
         for (f, r) in images.into_iter().zip(read) {
             let (bytes, hash) = match r {
@@ -394,7 +418,11 @@ impl Processor {
         let mut decoded = par_map(&firsts, |b| {
             prepare_picture(b, winseek_llama::prep::LONG_SIDE)
         })
-        .into_iter();
+        .into_iter()
+        .map(|r| match r {
+            Ok(inner) => inner,
+            Err(msg) => Err(Refusal::Damaged(format!("panic: {msg}"))),
+        });
         // What became of the first file of a hash that did not decode: its twins share the verdict.
         let mut refused: HashMap<String, Refusal> = HashMap::new();
         for ((f, bytes, hash), first) in todo.into_iter().zip(first_of) {
@@ -575,6 +603,22 @@ impl Processor {
     /// the models turn out to be missing the file is stored `text_only` with the vectors it owes; if
     /// embedding fails for another reason it is stored with text only.
     fn process_text(
+        &mut self,
+        store: &Mutex<Store>,
+        embedder: Option<&Mutex<Box<dyn Embedder + Send>>>,
+        f: &PendingFile,
+    ) -> Result<(), String> {
+        match super::catch_panic(|| self.process_text_inner(store, embedder, f)) {
+            Ok(r) => r,
+            Err(msg) => {
+                let detail = format!("panic: {msg}");
+                eprintln!("winseek: indexing panic for {}: {detail}", f.path);
+                lock(store).fail(f.id, &detail).map_err(|e| e.to_string())
+            }
+        }
+    }
+
+    fn process_text_inner(
         &mut self,
         store: &Mutex<Store>,
         embedder: Option<&Mutex<Box<dyn Embedder + Send>>>,
@@ -1117,7 +1161,8 @@ impl Processor {
             wanted
                 .first()
                 .and_then(|p| {
-                    let bytes = super::heic::normalize(&f.path, bytes)?;
+                    let bytes =
+                        super::heic::normalize(&f.path, bytes, winseek_llama::prep::LONG_SIDE)?;
                     Some(Item::Image {
                         chunk: p.chunk,
                         jpeg: prepare_jpeg(&bytes).ok()?,
@@ -1148,9 +1193,13 @@ impl Processor {
             })
             .collect();
         let pairs: Vec<(&str, &str)> = docs.iter().map(|(t, x)| (*t, x.as_str())).collect();
-        match lock(embedder).embed_documents(&pairs) {
-            Ok(v) if v.len() == slots.len() => slots.into_iter().zip(v).collect(),
-            _ => HashMap::new(),
+        match super::catch_panic(|| lock(embedder).embed_documents(&pairs)) {
+            Ok(Ok(v)) if v.len() == slots.len() => slots.into_iter().zip(v).collect(),
+            Ok(_) => HashMap::new(),
+            Err(msg) => {
+                eprintln!("winseek: OCR text embedding panicked: {msg}");
+                HashMap::new()
+            }
         }
     }
 
@@ -1181,30 +1230,41 @@ impl Processor {
         jpegs: &[Vec<u8>],
     ) -> Result<Vec<Result<Vec<f32>, String>>, Failure> {
         let mut e = lock(embedder);
-        match e.embed_images(jpegs) {
-            Ok(v) if v.len() == jpegs.len() => return Ok(v.into_iter().map(Ok).collect()),
-            Ok(v) => {
+        match super::catch_panic(|| e.embed_images(jpegs)) {
+            Ok(Ok(v)) if v.len() == jpegs.len() => return Ok(v.into_iter().map(Ok).collect()),
+            Ok(Ok(v)) => {
                 return Err(Failure::Systemic(format!(
                     "expected {} vectors, got {}",
                     jpegs.len(),
                     v.len()
                 )));
             }
-            Err(EmbedError::ModelsMissing) => return Err(Failure::ModelsMissing),
-            Err(EmbedError::Other(msg)) if jpegs.len() == 1 => return Err(Failure::Systemic(msg)),
-            Err(EmbedError::Other(_)) => {}
+            Ok(Err(EmbedError::ModelsMissing)) => return Err(Failure::ModelsMissing),
+            Ok(Err(EmbedError::Other(msg))) if jpegs.len() == 1 => {
+                return Err(Failure::Systemic(msg));
+            }
+            Ok(Err(EmbedError::Other(_))) => {}
+            Err(msg) if jpegs.len() == 1 => {
+                return Err(Failure::Systemic(format!("embedder panic: {msg}")));
+            }
+            Err(_) => {} // retry one by one: isolate the poison image
         }
         let mut out = Vec::with_capacity(jpegs.len());
         let mut last_err = String::new();
         for j in jpegs {
-            match e.embed_images(std::slice::from_ref(j)) {
-                Ok(mut v) if v.len() == 1 => out.push(Ok(v.remove(0))),
-                Ok(_) => {
+            match super::catch_panic(|| e.embed_images(std::slice::from_ref(j))) {
+                Ok(Ok(mut v)) if v.len() == 1 => out.push(Ok(v.remove(0))),
+                Ok(Ok(_)) => {
                     last_err = "wrong vector count".into();
                     out.push(Err(last_err.clone()));
                 }
-                Err(EmbedError::ModelsMissing) => return Err(Failure::ModelsMissing),
-                Err(EmbedError::Other(msg)) => {
+                Ok(Err(EmbedError::ModelsMissing)) => return Err(Failure::ModelsMissing),
+                Ok(Err(EmbedError::Other(msg))) => {
+                    last_err = msg.clone();
+                    out.push(Err(msg));
+                }
+                Err(msg) => {
+                    let msg = format!("embedder panic: {msg}");
                     last_err = msg.clone();
                     out.push(Err(msg));
                 }
@@ -3286,6 +3346,123 @@ mod tests {
             Pass::Progress(1)
         );
         assert!(p.has_index_work(&store), "text-only: vectors still owed");
+    }
+
+    #[test]
+    fn par_map_isolates_a_panicking_item_and_keeps_order() {
+        let items: Vec<u32> = (0..16).collect();
+        let out = par_map(&items, |x| {
+            if *x == 7 {
+                panic!("item seven exploded");
+            }
+            *x * 2
+        });
+        assert_eq!(out.len(), 16);
+        let err = out[7].as_ref().unwrap_err();
+        assert!(err.contains("item seven exploded"), "{err}");
+        for (i, r) in out.iter().enumerate() {
+            if i != 7 {
+                assert_eq!(*r.as_ref().unwrap(), i as u32 * 2);
+            }
+        }
+    }
+
+    struct PanicDocs;
+    impl Embedder for PanicDocs {
+        fn embed_images(&mut self, _: &[Vec<u8>]) -> super::super::embedder::Result<Vec<Vec<f32>>> {
+            Ok(vec![])
+        }
+        fn embed_query(&mut self, _: &str) -> super::super::embedder::Result<Vec<f32>> {
+            Ok(vec_of(b"q"))
+        }
+        fn embed_documents(
+            &mut self,
+            _: &[(&str, &str)],
+        ) -> super::super::embedder::Result<Vec<Vec<f32>>> {
+            panic!("document embedder exploded");
+        }
+        fn meta(&self) -> IndexMeta {
+            index_meta("test")
+        }
+    }
+
+    struct PanicImages(Vec<u8>);
+    impl Embedder for PanicImages {
+        fn embed_images(
+            &mut self,
+            jpegs: &[Vec<u8>],
+        ) -> super::super::embedder::Result<Vec<Vec<f32>>> {
+            if jpegs.contains(&self.0) {
+                panic!("image embedder exploded");
+            }
+            Ok(jpegs.iter().map(|j| vec_of(j)).collect())
+        }
+        fn embed_query(&mut self, _: &str) -> super::super::embedder::Result<Vec<f32>> {
+            Ok(vec_of(b"q"))
+        }
+        fn meta(&self) -> IndexMeta {
+            index_meta("test")
+        }
+    }
+
+    #[test]
+    fn panicking_embedder_marks_only_that_file_failed_and_the_pass_continues() {
+        let (store, dir) = setup();
+        let e: Mutex<Box<dyn Embedder + Send>> = Mutex::new(Box::new(PanicDocs));
+        add_kind(
+            &store,
+            dir.path(),
+            "a.txt",
+            b"plenty of prose words here",
+            1,
+            "doc",
+        );
+        let mut p = Processor::default();
+        assert_eq!(
+            p.run_pass(&store, &e, &AtomicBool::new(false)).unwrap(),
+            Pass::Progress(1),
+            "the pass survives and counts the failed file"
+        );
+        let s = store.lock().unwrap();
+        let st = s.stats().unwrap();
+        assert_eq!((st.done, st.failed, st.pending), (0, 1, 0));
+        assert_eq!(
+            s.file_error(&dir.path().join("a.txt").to_string_lossy())
+                .unwrap()
+                .as_deref(),
+            Some("failed")
+        );
+        assert!(s
+            .file_detail(&dir.path().join("a.txt").to_string_lossy())
+            .unwrap()
+            .unwrap()
+            .contains("document embedder exploded"));
+        drop(s);
+
+        let bad = png(12, 12, 9);
+        let bad_jpeg = prepare_jpeg(&bad).unwrap();
+        let img_e: Mutex<Box<dyn Embedder + Send>> = Mutex::new(Box::new(PanicImages(bad_jpeg)));
+        add(&store, dir.path(), "bad.png", &bad, 2);
+        add(&store, dir.path(), "good.png", &png(12, 12, 1), 3);
+        assert_eq!(
+            p.run_pass(&store, &img_e, &AtomicBool::new(false)).unwrap(),
+            Pass::Progress(2),
+            "an image embedder panic becomes a per-file failure too"
+        );
+        let s = store.lock().unwrap();
+        let st = s.stats().unwrap();
+        assert_eq!((st.done, st.failed, st.pending), (1, 2, 0));
+        assert!(s
+            .file_detail(&dir.path().join("bad.png").to_string_lossy())
+            .unwrap()
+            .unwrap()
+            .contains("image embedder exploded"));
+        assert_eq!(
+            s.file_error(&dir.path().join("good.png").to_string_lossy())
+                .unwrap(),
+            None,
+            "the good image still indexed"
+        );
     }
 
     #[test]
