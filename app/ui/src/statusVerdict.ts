@@ -79,12 +79,16 @@ export function statusVerdict(p: StatusPage): Verdict {
     };
   }
   const s = p.tier1.stats;
-  if (p.tier1.state === "indexing" && s)
+  if (p.tier1.state === "indexing" && s) {
+    const prog = p.tier1.progress;
+    const done = prog ? prog.done : s.done + s.failed;
+    const total = prog ? prog.total : s.done + s.failed + p.tier1.queue;
     return {
       tone: "busy",
-      headline: `Indexing in the background — ${fmt(s.done)} of ${fmt(s.done + p.tier1.queue)} files${p.tier1.eta_s != null ? ` · about ${formatDuration(p.tier1.eta_s)} left` : ""}`,
+      headline: `Indexing in the background — ${fmt(done)} of ${fmt(total)} files${p.tier1.eta_s != null ? ` · about ${formatDuration(p.tier1.eta_s)} left` : ""}`,
       sub: null,
     };
+  }
   const working = p.tier0.volumes.filter((v) => v.state === "scanning" || v.state === "rescanning");
   if (working.length > 0) {
     const v = working[0]!;

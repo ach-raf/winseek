@@ -117,6 +117,8 @@ pub struct Tier1 {
     last_recovery: Mutex<Option<Instant>>,
     /// Rolling completed-files rate for the status page (fed by the worker loop).
     throughput: Mutex<progress::Throughput>,
+    /// High-water progress of the current indexing run (monotonic within a run).
+    run_progress: Mutex<progress::RunProgress>,
     /// Rolling parsed-pages rate for the status page (fed by the worker loop, parse passes only).
     parse_throughput: Mutex<progress::Throughput>,
     /// The page batch the document parser is reading right now (fed by the parse pass).
@@ -188,11 +190,21 @@ impl From<Stats> for StatsDto {
     }
 }
 
+/// Monotonic progress of the current indexing run: files finished (`done` = done + failed) out of
+/// the high-water `total` (finished + still waiting). Neither number goes backward within a run;
+/// a rebuild or scope change starts a new run.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct ProgressDto {
+    pub done: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusDto {
     /// "models_missing" | "idle" | "indexing" | "paused" | "unavailable"
     pub state: String,
     pub stats: Option<StatsDto>,
+    pub progress: Option<ProgressDto>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     /// Unchecked folders: kept in the list (and their indexed rows kept) so a re-check is
@@ -593,6 +605,7 @@ impl Tier1 {
             last_error: Mutex::new(None),
             last_recovery: Mutex::new(None),
             throughput: Mutex::new(progress::Throughput::default()),
+            run_progress: Mutex::new(progress::RunProgress::default()),
             parse_throughput: Mutex::new(progress::Throughput::default()),
             parse_live: std::sync::Arc::new(Mutex::new(None)),
             runtime: Mutex::new(RuntimeInfo::default()),
@@ -925,13 +938,25 @@ impl Tier1 {
     }
 
     pub fn status(&self) -> StatusDto {
-        let scopes = self.snapshot().scopes;
+        let snap = self.snapshot();
+        let state = self.state_str();
+        let stats = lock(&self.store).stats().ok();
+        let progress = stats.as_ref().map(|s| {
+            let (done, total) = lock(&self.run_progress).observe(
+                snap.gen,
+                state == "idle",
+                s.done + s.failed,
+                s.pending + s.text_only,
+            );
+            ProgressDto { done, total }
+        });
         StatusDto {
-            state: self.state_str().into(),
-            stats: lock(&self.store).stats().ok().map(Into::into),
-            include: scopes.include,
-            exclude: scopes.exclude,
-            disabled: scopes.disabled,
+            state: state.into(),
+            stats: stats.map(Into::into),
+            progress,
+            include: snap.scopes.include,
+            exclude: snap.scopes.exclude,
+            disabled: snap.scopes.disabled,
             error: lock(&self.last_error).clone(),
             paused_reason: self.paused_reason().map(PauseReason::as_str),
         }
@@ -2284,6 +2309,7 @@ pub async fn tier1_status(h: tauri::State<'_, Handle>) -> Result<StatusDto, Stri
         Err(e) => Ok(StatusDto {
             state: "unavailable".into(),
             stats: None,
+            progress: None,
             include: vec![],
             exclude: vec![],
             disabled: vec![],

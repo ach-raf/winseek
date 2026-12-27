@@ -557,7 +557,10 @@ function Meaning({ backend, t1, models, onPause, onSetup, onError }: {
   const s = st?.stats ?? t1?.stats;
   const off = !t1 || t1.state === "models_missing" || t1.state === "unavailable";
   const pr = st?.paused_reason ?? t1?.paused_reason ?? null;
-  const total = s ? s.done + s.pending + s.text_only : 0;
+  // Monotonic high-water progress from the worker (fallback to the raw counters for an old worker).
+  const prog = st?.progress ?? t1?.progress ?? null;
+  const done = prog ? prog.done : s ? s.done + s.failed : 0;
+  const total = prog ? prog.total : s ? s.done + s.failed + s.pending + s.text_only : 0;
   // Document-parser progress: the enrichment pass that runs once the embed queue is empty. The
   // run (recorded since the queue filled) is the honest denominator; lifetime counts are the
   // fallback on stores older than the feature and for the all-time figure on the model line.
@@ -603,13 +606,13 @@ function Meaning({ backend, t1, models, onPause, onSetup, onError }: {
         {s && total > 0 && (
           <div className="grow stack">
             <div className="idx-line">
-              <span className="nums"><b>{fmt(s.done)} of {fmt(total)} files</b></span>
+              <span className="nums"><b>{fmt(done)} of {fmt(total)} files</b></span>
               <span className="nums">
                 {[st?.rate != null && st.rate > 0 ? formatRate(st.rate) : null,
                   st?.eta_s != null && live ? `about ${formatDuration(st.eta_s)} left` : null].filter(Boolean).join(" · ")}
               </span>
             </div>
-            <Bar value={total ? s.done / total : null} label="Files indexed" />
+            <Bar value={total ? Math.min(1, done / total) : null} label="Files indexed" />
           </div>
         )}
         {m?.parser.present && pTotal > 0 && (pLeft > 0 || pRate != null) && (

@@ -22,6 +22,13 @@ export interface VolumeStatus {
 export type ServiceState = "not_installed" | "stopped" | "starting" | "running" | "stopping" | "unknown";
 export type Tier1State = "models_missing" | "idle" | "indexing" | "paused" | "unavailable";
 export type PausedReason = "user" | "battery" | "fullscreen";
+/** Monotonic progress of the current indexing run: finished files (done + failed) out of the
+ *  run's high-water total. Never goes backward within a run; reset by a rebuild / scope change. */
+export interface IndexProgress {
+  done: number;
+  total: number;
+}
+
 export interface Tier1Status {
   state: Tier1State;
   stats: {
@@ -29,6 +36,7 @@ export interface Tier1Status {
     /** Text is searchable but the vectors wait for the models ("text searchable, waiting for models"). */
     text_only: number;
   } | null;
+  progress: IndexProgress | null;
   include: string[];
   exclude: string[];
   /** Unchecked folders: kept in the list (rows kept for an instant re-check), not indexed or searched. */
@@ -215,8 +223,10 @@ export interface StatusTier1 {
   paused_reason: PausedReason | null;
   error: string | null;
   stats: Tier1Status["stats"];
-  /** embedded / (embedded + pending + failed), 0..1. */
+  /** High-water finished / total of the current indexing run, 0..1. */
   coverage: number | null;
+  /** Monotonic progress of the current indexing run. */
+  progress: IndexProgress | null;
   /** Files waiting to be embedded. */
   queue: number;
   /** Files per second over the last minute; null when idle or unknown. */

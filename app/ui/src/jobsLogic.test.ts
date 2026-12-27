@@ -10,6 +10,7 @@ const t1 = (state: Tier1Status["state"], over: Partial<Tier1Status> = {}): Tier1
   ({
     state,
     stats: { files: 3880, pending: 880, done: 3000, failed: 0, skipped: 0, vectors: 3000, text_only: 0 },
+    progress: { done: 3000, total: 3880 },
     include: [], exclude: [], disabled: [], error: null, paused_reason: null,
     ...over,
   });
@@ -36,6 +37,7 @@ const page = (over: { rate?: number | null; eta_s?: number | null; parser?: Stat
     tier1: {
       state: "indexing", paused_reason: null, error: null,
       stats: { files: 3880, pending: 0, done: 3880, failed: 0, skipped: 0, vectors: 3880, text_only: 0 },
+      progress: { done: 3880, total: 3880 },
       coverage: 1, queue: 0, rate: over.rate ?? null, eta_s: over.eta_s ?? null,
       can_rebuild: true, ocr_unavailable: false, waiting: [], failed_reasons: [], skipped_reasons: [],
       ffmpeg: over.ffmpeg ?? null, index: null,
@@ -85,6 +87,24 @@ test("the meaning index job carries files left, rate and ETA", () => {
 test("the meaning job renders without rate or ETA before the status page answers", () => {
   const [job] = activeJobs([], t1("indexing"), null, null);
   assert.equal(job!.label, "Indexing for search by meaning · 880 files left");
+});
+
+test("the meaning bar uses the worker's monotonic progress when a done file changes mid-run", () => {
+  // A done file was modified and is pending again: raw done fell 3000 -> 2999 and pending rose 880 -> 881,
+  // while the worker's high-water counters keep the bar where it was.
+  const changed = t1("indexing", {
+    stats: { files: 3880, pending: 881, done: 2999, failed: 3, skipped: 0, vectors: 2999, text_only: 0 },
+    progress: { done: 3003, total: 3883 },
+  });
+  const [job] = activeJobs([], changed, page({ rate: null, eta_s: null }), null);
+  assert.equal(job!.label, "Indexing for search by meaning · 880 files left");
+  assert.ok(Math.abs(job!.frac! - 3003 / 3883) < 1e-9);
+});
+
+test("an older worker without progress falls back to the raw counters", () => {
+  const [job] = activeJobs([], t1("indexing", { progress: null }), null, null);
+  assert.equal(job!.label, "Indexing for search by meaning · 880 files left");
+  assert.ok(Math.abs(job!.frac! - 3000 / 3880) < 1e-9);
 });
 
 test("a parser run that has not drained shows pages left, the file in flight and the rate", () => {

@@ -25,7 +25,7 @@ use crate::tier1::parser;
 use crate::tier1::pdf;
 use crate::tier1::progress::{coverage, eta_secs};
 use crate::tier1::route;
-use crate::tier1::{self, StatsDto, Tier1};
+use crate::tier1::{self, ProgressDto, StatsDto, Tier1};
 
 const TIER0_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -50,8 +50,10 @@ pub struct Tier1PageDto {
     pub paused_reason: Option<&'static str>,
     pub error: Option<String>,
     pub stats: Option<StatsDto>,
-    /// embedded / (embedded + pending + failed), 0..1.
+    /// High-water finished / total of the current indexing run, 0..1.
     pub coverage: Option<f64>,
+    /// Monotonic progress of the current indexing run (null when the worker is unavailable).
+    pub progress: Option<ProgressDto>,
     /// Files waiting to be embedded.
     pub queue: u64,
     /// Files per second over the last minute (null when idle / unknown).
@@ -449,6 +451,7 @@ fn tier1_section(t: Option<&Tier1>, unavailable: Option<String>) -> Tier1PageDto
             error: unavailable,
             stats: None,
             coverage: None,
+            progress: None,
             queue: 0,
             rate: None,
             eta_s: None,
@@ -463,10 +466,15 @@ fn tier1_section(t: Option<&Tier1>, unavailable: Option<String>) -> Tier1PageDto
         };
     };
     let st = t.status();
-    // Text-only files (searchable, vectors owed) are still waiting to be embedded.
-    let (cov, queue) = st.stats.as_ref().map_or((None, 0), |s| {
+    // Text-only files (searchable, vectors owed) are still waiting to be embedded. The coverage
+    // and progress numbers come from the run's high-water counters, so they never move backward.
+    let (cov, queue, progress) = st.stats.as_ref().map_or((None, 0, None), |s| {
         let waiting = s.pending + s.text_only;
-        (coverage(s.done, waiting, s.failed), waiting)
+        let progress = st.progress.unwrap_or(ProgressDto {
+            done: s.done + s.failed,
+            total: s.done + s.failed + waiting,
+        });
+        (coverage(progress.done, progress.total), waiting, Some(progress))
     });
     // Throughput only means something while the worker is actually embedding.
     let rate = if st.state == "indexing" {
@@ -497,6 +505,7 @@ fn tier1_section(t: Option<&Tier1>, unavailable: Option<String>) -> Tier1PageDto
         error: st.error,
         stats: st.stats,
         coverage: cov,
+        progress,
         queue,
         rate,
         can_rebuild: true,
@@ -979,6 +988,83 @@ mod tests {
         assert_eq!(page.coverage, Some(0.0));
     }
 
+    #[test]
+    fn progress_holds_monotonic_across_edits_and_resets_on_rebuild() {
+        let meta = embedder::index_meta("test");
+        let mut s = Store::open_in_memory(&meta).unwrap();
+        let key = |n| winseek_store::FileKey {
+            vol_guid: "{v}".into(),
+            frn: n,
+        };
+        let vec = || vec![1.0f32; meta.dims as usize];
+        let complete = |s: &mut Store, id: winseek_store::FileId, n: u64| {
+            s.complete(
+                id,
+                &format!("h{n}"),
+                &[winseek_store::ChunkVec {
+                    chunk: 0,
+                    kind: winseek_store::VecKind::Image,
+                    locator: None,
+                    vec: vec(),
+                }],
+                &[],
+            )
+            .unwrap();
+        };
+        // Four files: two done, two waiting.
+        let mut ids = Vec::new();
+        for n in 1..=4u64 {
+            let id = s
+                .upsert_file(&key(n), &format!(r"C:\Pics\{n}.jpg"), 1, 1, "image")
+                .unwrap();
+            if n <= 2 {
+                complete(&mut s, id, n);
+            }
+            ids.push(id);
+        }
+        let t = Tier1::new(
+            s,
+            Box::new(NoModels),
+            Box::new(tier1::parser::NoParser),
+            winseek_store::Scopes::default(),
+        );
+        let page = tier1_section(Some(&t), None);
+        let p = page.progress.expect("progress is reported");
+        assert_eq!((p.done, p.total), (2, 4));
+        assert_eq!(page.coverage, Some(0.5));
+        // One pending file finishes.
+        {
+            let mut s = t.store.lock().unwrap();
+            complete(&mut s, ids[2], 3);
+        }
+        let page = tier1_section(Some(&t), None);
+        assert_eq!(page.progress.map(|p| (p.done, p.total)), Some((3, 4)));
+        assert_eq!(page.coverage, Some(0.75));
+        // A done file is modified and drops back to pending: the numbers must not move back.
+        {
+            let mut s = t.store.lock().unwrap();
+            s.upsert_file(&key(1), r"C:\Pics\1.jpg", 2, 2, "image")
+                .unwrap();
+        }
+        let page = tier1_section(Some(&t), None);
+        assert_eq!(page.progress.map(|p| (p.done, p.total)), Some((3, 4)));
+        assert_eq!(page.coverage, Some(0.75));
+        // A pending file fails: still counted as finished, total unchanged.
+        {
+            let mut s = t.store.lock().unwrap();
+            s.fail(ids[3], "bad").unwrap();
+        }
+        let page = tier1_section(Some(&t), None);
+        assert_eq!(page.progress.map(|p| (p.done, p.total)), Some((3, 4)));
+        // A rebuild (new generation) resets the run: all four files are waiting again.
+        t.rebuild_with(|s| s.reset_in_place(&meta).map_err(|e| e.to_string()))
+            .unwrap();
+        let page = tier1_section(Some(&t), None);
+        let p = page.progress.expect("progress is reported");
+        assert_eq!((p.done, p.total), (0, 4));
+        assert_eq!(page.coverage, Some(0.0));
+    }
+
     struct NoModels;
     impl tier1::embedder::Embedder for NoModels {
         fn embed_images(&mut self, _: &[Vec<u8>]) -> tier1::embedder::Result<Vec<Vec<f32>>> {
@@ -1057,6 +1143,7 @@ mod tests {
         assert_eq!(v["tier1"]["can_rebuild"], false);
         assert_eq!(v["tier1"]["ocr_unavailable"], false);
         assert!(v["tier1"]["coverage"].is_null() && v["tier1"]["eta_s"].is_null());
+        assert!(v["tier1"]["progress"].is_null());
         assert_eq!(v["models"]["backend"], "vulkan");
         assert_eq!(v["models"]["pdfium"]["build"], "7881");
         assert_eq!(v["models"]["server"]["running"], false);

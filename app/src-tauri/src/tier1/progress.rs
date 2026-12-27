@@ -8,11 +8,54 @@ pub const WINDOW: Duration = Duration::from_secs(60);
 /// No completed work for this long means the rate is unknown ("—"), not "slow".
 pub const STALE: Duration = Duration::from_secs(15);
 
-/// Share of the files that should end up embedded which already are: `done / (done + pending + failed)`.
-/// Skipped files (not images, too big...) are not part of the goal. `None` when there is nothing to do yet.
-pub fn coverage(done: u64, pending: u64, failed: u64) -> Option<f64> {
-    let total = done + pending + failed;
-    (total > 0).then(|| done as f64 / total as f64)
+/// Share of the run's work that has finished: `done / total`, 0..1. `None` when there is nothing
+/// to do yet. Callers pass the high-water numbers from [`RunProgress`].
+pub fn coverage(done: u64, total: u64) -> Option<f64> {
+    (total > 0).then(|| (done as f64 / total as f64).min(1.0))
+}
+
+/// Monotonic progress of one indexing run. `finished` is done + failed and `waiting` is
+/// pending + text_only. The numerator never decreases (a modified file that re-enters the queue
+/// is still counted as finished) and the denominator is the high-water of the work seen in this
+/// run, so counters do not jump backward. The high-water resets when the index generation
+/// changes (rebuild / scope change) or the run drains to idle.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RunProgress {
+    generation: u64,
+    /// True while the run has waiting work (used to detect the drain to idle).
+    started: bool,
+    done: u64,
+    total: u64,
+}
+
+impl RunProgress {
+    /// Fold one status observation into the run and return its high-water `(done, total)`.
+    /// `idle` is true when the worker reports the `"idle"` state.
+    pub fn observe(
+        &mut self,
+        generation: u64,
+        idle: bool,
+        finished: u64,
+        waiting: u64,
+    ) -> (u64, u64) {
+        if self.generation != generation {
+            *self = RunProgress {
+                generation,
+                ..Default::default()
+            };
+        }
+        if self.started && idle && waiting == 0 {
+            // The run drained: forget the old high-water. `finished` already holds everything it
+            // completed, so re-seeding from it keeps an idle answer stable.
+            self.started = false;
+            self.done = 0;
+            self.total = 0;
+        }
+        self.done = self.done.max(finished);
+        self.total = self.total.max(finished + waiting).max(self.done);
+        self.started |= waiting > 0;
+        (self.done, self.total)
+    }
 }
 
 /// Seconds until `pending` files are done at `rate` files/s. `None` when idle or the rate is unknown.
@@ -80,11 +123,37 @@ mod tests {
 
     #[test]
     fn coverage_math() {
-        assert_eq!(coverage(0, 0, 0), None);
-        assert_eq!(coverage(50, 50, 0), Some(0.5));
-        assert_eq!(coverage(90, 5, 5), Some(0.9));
-        assert_eq!(coverage(0, 10, 0), Some(0.0));
-        assert_eq!(coverage(10, 0, 0), Some(1.0));
+        assert_eq!(coverage(0, 0), None);
+        assert_eq!(coverage(0, 10), Some(0.0));
+        assert_eq!(coverage(1, 3), Some(1.0 / 3.0));
+        assert_eq!(coverage(10, 10), Some(1.0));
+    }
+
+    #[test]
+    fn run_progress_is_monotonic_and_resets() {
+        let mut p = RunProgress::default();
+        // Run starts with 100 files: 40 finished, 60 waiting.
+        let (d, t) = p.observe(1, false, 40, 60);
+        assert_eq!((d, t), (40, 100));
+        assert_eq!(coverage(d, t), Some(0.4));
+        // A modified done file re-enters the queue (finished 39, waiting 61): no step back.
+        let (d, t) = p.observe(1, false, 39, 61);
+        assert_eq!((d, t), (40, 100));
+        assert_eq!(coverage(d, t), Some(0.4));
+        // A newly found file grows the denominator, never shrinks it.
+        assert_eq!(p.observe(1, false, 40, 61), (40, 101));
+        // A failure counts as finished.
+        assert_eq!(p.observe(1, false, 41, 60), (41, 101));
+        // The run drains: idle with nothing waiting forgets the old high-water.
+        let (d, t) = p.observe(1, true, 120, 0);
+        assert_eq!((d, t), (120, 120));
+        assert_eq!(coverage(d, t), Some(1.0));
+        // A new run counts its new work.
+        assert_eq!(p.observe(1, false, 120, 1), (120, 121));
+        // A rebuild / scope change (new generation) starts over from zero.
+        let (d, t) = p.observe(2, false, 0, 50);
+        assert_eq!((d, t), (0, 50));
+        assert_eq!(coverage(d, t), Some(0.0));
     }
 
     #[test]

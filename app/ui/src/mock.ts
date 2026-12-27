@@ -240,21 +240,23 @@ async function runDownload(groups: ModelGroup[]) {
 
 function t1Status(): Tier1Status {
   if (params.get("unavailable") === "1") {
-    return { state: "unavailable", stats: null, include: [], exclude: [], disabled: [], error: "open store: database is locked", paused_reason: null };
+    return { state: "unavailable", stats: null, progress: null, include: [], exclude: [], disabled: [], error: "open store: database is locked", paused_reason: null } as Tier1Status;
   }
   const reason: PausedReason | null = userPaused ? "user" : params.get("battery") === "1" ? "battery" : params.get("fullscreen") === "1" ? "fullscreen" : null;
   const now = performance.now();
   if (modelsInstalled && !reason) indexed = Math.min(T1_FILES, indexed + ((now - indexTick) / 1000) * T1_RATE);
   indexTick = now;
   const done = Math.floor(indexed);
+  const failed = modelsInstalled && done > 100 ? 3 : 0;
   const state = !modelsInstalled ? "models_missing" : reason ? "paused" : done < T1_FILES ? "indexing" : "idle";
   return {
     state,
     // Before the models exist the documents / PDFs are still read: their text is searchable ("text only").
     stats: {
-      files: T1_FILES, pending: T1_FILES - done - (modelsInstalled ? 0 : TEXT_ONLY), done, failed: modelsInstalled && done > 100 ? 3 : 0,
+      files: T1_FILES, pending: T1_FILES - done - (modelsInstalled ? 0 : TEXT_ONLY), done, failed,
       skipped: 0, vectors: done, text_only: modelsInstalled ? 0 : TEXT_ONLY,
     },
+    progress: { done: done + failed, total: T1_FILES },
     include: [...include], exclude: [...exclude], disabled: [...disabled], error: null, paused_reason: reason,
   };
 }
@@ -305,8 +307,7 @@ function mockStatusPage(): StatusPage {
   const first = rateSamples[0];
   const rate = indexing && s && first && now - first.t >= 1000 ? Math.max(0, (s.done - first.done) / ((now - first.t) / 1000)) || null : null;
   const queue = s ? s.pending + s.text_only : 0;
-  const failed = s?.failed ?? 0;
-  const denom = s ? s.done + s.pending + s.text_only + failed : 0;
+  const progress = t1.progress;
   const idleFor = lastEmbedAt === null ? Infinity : (now - lastEmbedAt) / 1000;
   const running = modelsInstalled && t1.state !== "unavailable" && idleFor < IDLE_UNLOAD_S;
   const bytes = (expected: number, name: string) => ((dlDone[name] ?? 0) >= expected ? expected : null);
@@ -324,7 +325,8 @@ function mockStatusPage(): StatusPage {
       paused_reason: t1.paused_reason,
       error: t1.error,
       stats: t1.stats,
-      coverage: denom > 0 && s ? s.done / denom : null,
+      coverage: progress && progress.total > 0 ? progress.done / progress.total : null,
+      progress,
       queue,
       rate: t1.state === "indexing" ? rate : null,
       eta_s: rate && queue > 0 ? Math.ceil(queue / rate) : null,

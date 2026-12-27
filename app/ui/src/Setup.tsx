@@ -122,15 +122,18 @@ function Indexing({ t1, onPause }: { t1: Tier1Status | null; onPause: (p: boolea
   if (!t1) return <div className="vols"><Bar value={null} label="Loading" /></div>;
   if (t1.state === "unavailable") return <div className="fr-error" role="alert">Search by meaning is unavailable: {t1.error ?? "unknown error"}</div>;
   const s = t1.stats;
-  const total = s ? s.done + s.pending : 0;
-  const frac = s && total > 0 ? s.done / total : null;
+  // Monotonic high-water progress from the worker (fallback to the raw counters for an old worker).
+  const prog = t1.progress;
+  const done = prog ? prog.done : s ? s.done + s.failed : 0;
+  const total = prog ? prog.total : s ? s.done + s.failed + s.pending + s.text_only : 0;
+  const frac = total > 0 ? Math.min(1, done / total) : null;
   const starting = t1.state === "models_missing";
   return (
     <Grp title="Indexing">
       <div className="grow stack">
         <div className="idx-line">
           <b>{starting ? "Starting…" : t1.state === "idle" && total > 0 && s!.pending === 0 ? "All caught up" : t1.state === "paused" ? "Indexing paused" : "Indexing in the background"}</b>
-          <span className="nums">{s ? `${fmt(s.done)} of ${fmt(total)} files` : ""}</span>
+          <span className="nums">{s ? `${fmt(done)} of ${fmt(total)} files` : ""}</span>
         </div>
         <Bar value={starting ? null : (frac ?? 1)} label="Indexing progress" />
         {t1.paused_reason && <div className="idx-note" role="status">{pausedText(t1.paused_reason)}</div>}

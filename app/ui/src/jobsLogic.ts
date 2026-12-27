@@ -60,14 +60,19 @@ export function activeJobs(
   // Tier 1: embeddings for search by meaning. Rate / ETA live on the status page; the label
   // renders without them until the first answer arrives (a second or two at most).
   if (t1?.state === "indexing" && t1.stats) {
-    const { done, pending } = t1.stats;
-    const whole = done + pending;
+    // High-water progress from the worker: done / total never move backward within a run, even
+    // when a modified file re-enters the queue. Fall back to the raw counters for an older worker.
+    const prog = t1.progress ?? page?.tier1.progress ?? null;
+    const rawDone = t1.stats.done + t1.stats.failed;
+    const done = prog ? prog.done : rawDone;
+    const whole = prog ? prog.total : rawDone + t1.stats.pending + t1.stats.text_only;
+    const left = Math.max(0, whole - done);
     const rate = page?.tier1.rate != null ? ` · ${formatRate(page.tier1.rate)}` : "";
     const eta = page?.tier1.eta_s != null ? ` · about ${formatDuration(page.tier1.eta_s)} left` : "";
     jobs.push({
       key: "meaning",
-      label: `Indexing for search by meaning · ${fmt(pending)} files left${rate}${eta}`,
-      frac: whole > 0 ? done / whole : null,
+      label: `Indexing for search by meaning · ${fmt(left)} files left${rate}${eta}`,
+      frac: whole > 0 ? Math.min(1, done / whole) : null,
     });
   }
 
