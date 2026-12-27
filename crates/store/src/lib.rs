@@ -972,6 +972,8 @@ impl Store {
 
     fn init(conn: Connection, meta: &IndexMeta) -> Result<Store> {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Map reads instead of copying every page through pread (DigUp #93/#94; cheap on Windows).
+        conn.pragma_update(None, "mmap_size", 1_073_741_824i64)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&conn)?;
         let stored: Option<IndexMeta> = conn
@@ -3174,6 +3176,26 @@ mod tests {
         assert_eq!(s.get_scopes().unwrap().include.len(), 1);
         drop(s);
         assert!(Store::open(&p, &m2).is_ok());
+    }
+
+    #[test]
+    fn file_store_maps_reads_with_a_one_gib_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("mmap.db");
+        let s = Store::open(&p, &meta()).unwrap();
+        let mmap: i64 = s
+            .conn
+            .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mmap, 1_073_741_824, "PRAGMA mmap_size should be 1 GiB");
+        drop(s);
+        // Store::reset opens its own connection through the same init path.
+        let r = Store::reset(&p, &meta()).unwrap();
+        let mmap: i64 = r
+            .conn
+            .query_row("PRAGMA mmap_size", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mmap, 1_073_741_824);
     }
 
     #[test]
