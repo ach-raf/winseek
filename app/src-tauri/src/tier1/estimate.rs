@@ -19,6 +19,7 @@ use super::crawler::{kind_of, skip_attrs, KIND_CODE, KIND_DOC, KIND_IMAGE, KIND_
 use super::extract::extract_file;
 use super::git::RepoCtx;
 use super::gitignore::Chain;
+use super::guard;
 use super::identity::ATTR_DIRECTORY;
 use super::{lock, Handle, Tier1};
 
@@ -143,6 +144,13 @@ impl Samples {
     }
 }
 
+/// Attributes the estimate walk skips: what the crawler skips plus cloud-only placeholders,
+/// whose hydration must never be triggered just to estimate a folder (the crawler skips them
+/// too, so counting them would overstate the work).
+fn skip_entry_attrs(attrs: u32) -> bool {
+    skip_attrs(attrs) || guard::is_cloud_only(attrs)
+}
+
 /// Count what the crawler would queue under `root`, and keep a few files of each kind to time.
 fn walk(
     root: &Path,
@@ -181,7 +189,7 @@ fn walk(
             }
             let Ok(md) = entry.metadata() else { continue };
             let attrs = md.file_attributes();
-            if skip_attrs(attrs) {
+            if skip_entry_attrs(attrs) {
                 continue;
             }
             let path = entry.path();
@@ -224,17 +232,23 @@ fn time_each(files: &[PathBuf], deadline: Instant, one: impl Fn(&Path) -> bool) 
     (n > 0).then(|| spent.as_secs_f64() / n as f64)
 }
 
-/// Read + extract text from a file, the way the worker does.
+/// Read + extract text from a file, the way the worker does: through [`guard::read_guarded`],
+/// so a file that became a cloud placeholder (or is hard-denied) since the walk is never read.
 fn extract_ok(p: &Path) -> bool {
-    std::fs::read(p)
+    guard::read_guarded(p)
         .ok()
         .is_some_and(|bytes| extract_file(&p.to_string_lossy(), &bytes).is_ok())
 }
 
+/// Decode a sample image from guarded bytes (never `ImageReader::open`, which reads raw).
 fn decode_ok(p: &Path) -> bool {
-    image::ImageReader::open(p)
+    guard::read_guarded(p)
         .ok()
-        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|bytes| {
+            image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()
+        })
         .is_some_and(|r| r.decode().is_ok())
 }
 
@@ -428,6 +442,103 @@ mod tests {
         let per = measure(&samples);
         assert!(per.doc.is_some_and(|s| s >= 0.0));
         assert_eq!(per.pdf, None);
+    }
+
+    #[test]
+    fn estimate_skips_cloud_only_placeholders() {
+        assert!(skip_entry_attrs(guard::ATTR_RECALL_ON_DATA_ACCESS));
+        assert!(skip_entry_attrs(guard::ATTR_RECALL_ON_OPEN));
+        assert!(skip_entry_attrs(guard::ATTR_OFFLINE));
+        assert!(skip_entry_attrs(crate::tier1::identity::ATTR_REPARSE_POINT));
+        assert!(skip_entry_attrs(
+            crate::tier1::identity::ATTR_HIDDEN | crate::tier1::identity::ATTR_SYSTEM
+        ));
+        assert!(
+            !skip_entry_attrs(0x20),
+            "a plain archive file is still counted"
+        );
+    }
+
+    #[test]
+    fn walk_skips_files_marked_offline() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::{
+            SetFileAttributesW, FILE_ATTRIBUTE_OFFLINE, FILE_FLAGS_AND_ATTRIBUTES,
+        };
+        let d = tempfile::tempdir().unwrap();
+        let local = d.path().join("local.txt");
+        let cloud = d.path().join("cloud.txt");
+        std::fs::write(&local, "hello world").unwrap();
+        std::fs::write(&cloud, "hello world").unwrap();
+        let cur = {
+            use std::os::windows::fs::MetadataExt;
+            std::fs::metadata(&cloud).unwrap().file_attributes()
+        };
+        let wide: Vec<u16> = cloud
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let marked = unsafe {
+            SetFileAttributesW(
+                PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(cur | FILE_ATTRIBUTE_OFFLINE.0),
+            )
+        };
+        assert!(
+            marked.is_ok(),
+            "could not set FILE_ATTRIBUTE_OFFLINE: {marked:?}"
+        );
+        let scopes = Scopes {
+            include: vec![d.path().to_string_lossy().into_owned()],
+            exclude: vec![],
+            disabled: vec![],
+            configured: true,
+        };
+        let (counts, samples, capped) = walk(
+            d.path(),
+            &scopes,
+            &winseek_store::Ignore::default(),
+            false,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert!(!capped);
+        assert_eq!(counts.docs, 1, "the offline placeholder is not counted");
+        assert_eq!(counts.bytes, 11);
+        assert_eq!(samples.doc, [local], "and it is never sampled for timing");
+    }
+
+    #[test]
+    fn probes_use_guarded_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let ssh = d.path().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        // Valid text and a valid PNG under a hard-denied folder: a raw read would succeed.
+        let notes = ssh.join("notes.txt");
+        std::fs::write(&notes, "hello world ".repeat(100)).unwrap();
+        assert!(!extract_ok(&notes));
+        let png_bytes = {
+            let img = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img)
+                .write_to(
+                    &mut std::io::Cursor::new(&mut out),
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+            out
+        };
+        let denied_png = ssh.join("photo.png");
+        std::fs::write(&denied_png, &png_bytes).unwrap();
+        assert!(!decode_ok(&denied_png));
+        // The same content outside the denied folder times fine.
+        let ok_txt = d.path().join("notes.txt");
+        std::fs::write(&ok_txt, "hello world ".repeat(100)).unwrap();
+        assert!(extract_ok(&ok_txt));
+        let ok_png = d.path().join("photo.png");
+        std::fs::write(&ok_png, &png_bytes).unwrap();
+        assert!(decode_ok(&ok_png));
     }
 
     #[test]
