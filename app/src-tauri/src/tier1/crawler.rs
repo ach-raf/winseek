@@ -154,10 +154,24 @@ pub struct CrawlStats {
     pub errors: u64,
 }
 
+/// Normalize one include root: strip trailing separators, keep `C:\` as the drive root.
+fn include_root_path(r: &str) -> std::path::PathBuf {
+    let mut p = std::path::PathBuf::from(r.trim_end_matches(['\\', '/']));
+    // `C:` alone means the drive's current directory; keep the trailing slash for drive roots.
+    if p.as_os_str().len() == 2 && p.to_string_lossy().ends_with(':') {
+        p.push("\\");
+    }
+    p
+}
+
 /// Walk every include root. `stop` is polled per entry (return true to abort).
 ///
 /// With `index_code`, source files are queued too, minus whatever the `.gitignore` files between
 /// the include root and the file ignore.
+///
+/// Each include root is chosen by the user and is indexed whole regardless of project markers:
+/// only project folders found inside it are gated ([`kind_in`]). The feed's
+/// [`crawl_moved_in`] treats a moved-in folder as a subfolder instead.
 pub fn crawl(
     store: &Mutex<Store>,
     scopes: &Scopes,
@@ -165,32 +179,62 @@ pub fn crawl(
     index_code: bool,
     stop: &dyn Fn() -> bool,
 ) -> CrawlStats {
-    let mut st = CrawlStats::default();
-    // (directory, .gitignore chain, inside a code project, is an include root)
-    let mut stack: Vec<(std::path::PathBuf, Chain, bool, bool, RepoCtx)> = scopes
+    let roots: Vec<(std::path::PathBuf, bool)> = scopes
         .include
         .iter()
-        .map(|r| {
-            let mut p = std::path::PathBuf::from(r.trim_end_matches(['\\', '/']));
-            // `C:` alone means the drive's current directory; keep the trailing slash for drive roots.
-            if p.as_os_str().len() == 2 && p.to_string_lossy().ends_with(':') {
-                p.push("\\");
-            }
-            // A root inside a project (D:\proj\docs) is project content too.
-            let in_project = guard::in_code_project(&format!(
-                "{}\\x",
-                p.to_string_lossy().trim_end_matches('\\')
-            ));
+        .map(|r| (include_root_path(r), true))
+        .collect();
+    crawl_roots(store, scopes, ignore, index_code, stop, roots)
+}
+
+/// Walk one moved-in folder as a subfolder of the real scopes: it is not a chosen root, so if
+/// the folder itself is a project folder its content is gated like any nested project.
+pub fn crawl_moved_in(
+    store: &Mutex<Store>,
+    scopes: &Scopes,
+    ignore: &Ignore,
+    index_code: bool,
+    dir: &Path,
+    stop: &dyn Fn() -> bool,
+) -> CrawlStats {
+    crawl_roots(
+        store,
+        scopes,
+        ignore,
+        index_code,
+        stop,
+        vec![(dir.to_path_buf(), false)],
+    )
+}
+
+fn crawl_roots(
+    store: &Mutex<Store>,
+    scopes: &Scopes,
+    ignore: &Ignore,
+    index_code: bool,
+    stop: &dyn Fn() -> bool,
+    roots: Vec<(std::path::PathBuf, bool)>,
+) -> CrawlStats {
+    let mut st = CrawlStats::default();
+    // (directory, .gitignore chain, inside a code project, is a top-of-walk root, is a chosen
+    // include root, repo context)
+    let mut stack: Vec<(std::path::PathBuf, Chain, bool, bool, bool, RepoCtx)> = roots
+        .into_iter()
+        .map(|(p, is_chosen)| {
             // A root inside a repo (the include root below the repo root) inherits its rules.
             let repo = if index_code {
                 RepoCtx::for_root(&p)
             } else {
                 RepoCtx::Outside
             };
-            (p, Chain::default(), in_project, true, repo)
+            // The chosen root starts outside the project restriction; the walk checks project
+            // markers on its subdirectories only.
+            (p, Chain::default(), false, true, is_chosen, repo)
         })
         .collect();
-    while let Some((dir, parent_chain, parent_in_project, is_root, parent_repo)) = stack.pop() {
+    while let Some((dir, parent_chain, parent_in_project, is_top, is_chosen, parent_repo)) =
+        stack.pop()
+    {
         if stop() {
             break;
         }
@@ -240,10 +284,12 @@ pub fn crawl(
             }
         }
         // Dataset folders are noise; a root the user chose explicitly is exempt (like the ignore list).
-        if !is_root && guard::looks_like_dataset(&name_of(&dir), &files, &dirs) {
+        if !is_top && guard::looks_like_dataset(&name_of(&dir), &files, &dirs) {
             continue;
         }
-        let in_project = parent_in_project || guard::is_project_root(&all);
+        // The chosen root is exempt from the project markers; a project folder found inside it
+        // (or the moved-in folder of a recrawl) gates its content and descendants.
+        let in_project = !is_chosen && (parent_in_project || guard::is_project_root(&all));
         for (path, attrs) in entries {
             if stop() {
                 return st;
@@ -254,7 +300,7 @@ pub fn crawl(
             let ps = path.to_string_lossy();
             if attrs & ATTR_DIRECTORY != 0 {
                 if in_scope_with(scopes, ignore, &ps) {
-                    stack.push((path, chain.clone(), in_project, false, repo.clone()));
+                    stack.push((path, chain.clone(), in_project, false, false, repo.clone()));
                 }
                 continue;
             }
@@ -330,7 +376,7 @@ pub fn purge_stale(
         let dir = parent_of(path).to_lowercase();
         let in_project = *project
             .entry(dir.clone())
-            .or_insert_with(|| guard::in_code_project(path));
+            .or_insert_with(|| guard::in_code_project_in(scopes, path));
         let mut drop_it = !in_scope_with(scopes, ignore, path)
             || (kind != KIND_CODE && kind_in(path, index_code, in_project).is_none());
         if !drop_it && kind == KIND_IMAGE && per_dir[&dir] >= 20 && !roots.contains(&dir) {
@@ -798,7 +844,8 @@ mod tests {
                 "proj/src/main.rs"
             ]
         );
-        // a root inside a project is project content too
+        // A chosen root inside a project is read whole: only project folders found inside it
+        // are gated.
         let inner = Scopes {
             include: vec![r.join("proj").join("docs").to_string_lossy().into_owned()],
             exclude: vec![],
@@ -806,7 +853,113 @@ mod tests {
         };
         let s = store();
         crawl(&s, &inner, &Ignore::defaults(), false, &|| false);
-        assert_eq!(rel_paths(&s, r), ["proj/docs/Screenshot 1.png"]);
+        assert_eq!(
+            rel_paths(&s, r),
+            [
+                "proj/docs/Screenshot 1.png",
+                "proj/docs/photo.jpg",
+                "proj/docs/spec.docx"
+            ],
+            "the chosen folder is indexed whole despite the enclosing project"
+        );
+    }
+
+    #[test]
+    fn chosen_root_with_project_markers_is_read_whole_but_nested_projects_are_gated() {
+        let d = crate::tier1::test_tmp();
+        let r = d.path().join("notes");
+        for (f, c) in [
+            // The chosen folder holds project markers itself.
+            ("Cargo.toml", "[package]"),
+            ("package.json", "{}"),
+            (".git", "gitdir: x"),
+            ("todo.docx", "x"),
+            ("photo.jpg", "x"),
+            // A .git-only subfolder is not a code project.
+            ("pics/.git", "gitdir: x"),
+            ("pics/trip.jpg", "x"),
+            // A real project folder found inside the chosen root is gated.
+            ("repo/Cargo.toml", "[package]"),
+            ("repo/main.rs", "fn main(){}"),
+            ("repo/design.docx", "x"),
+            ("repo/assets/hero.jpg", "x"),
+            ("repo/docs/Screenshot 1.png", "x"),
+        ] {
+            let p = r.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, c).unwrap();
+        }
+        let scopes = Scopes {
+            include: vec![r.to_string_lossy().into_owned()],
+            exclude: vec![],
+            ..Default::default()
+        };
+        let off = store();
+        crawl(&off, &scopes, &Ignore::defaults(), false, &|| false);
+        assert_eq!(
+            rel_paths(&off, &r),
+            [
+                "photo.jpg",
+                "pics/trip.jpg",
+                "repo/docs/Screenshot 1.png",
+                "todo.docx"
+            ],
+            "root documents/photos and .git-only folders are read; a project folder inside is gated"
+        );
+        let on = store();
+        crawl(&on, &scopes, &Ignore::defaults(), true, &|| false);
+        assert_eq!(
+            rel_paths(&on, &r),
+            [
+                "Cargo.toml",
+                "package.json",
+                "photo.jpg",
+                "pics/trip.jpg",
+                "repo/Cargo.toml",
+                "repo/docs/Screenshot 1.png",
+                "repo/main.rs",
+                "todo.docx"
+            ]
+        );
+    }
+
+    #[test]
+    fn moved_in_folder_is_gated_like_a_nested_project() {
+        let d = crate::tier1::test_tmp();
+        let r = d.path();
+        for (f, c) in [
+            ("proj/Cargo.toml", "[package]"),
+            ("proj/main.rs", "fn main(){}"),
+            ("proj/photo.jpg", "x"),
+            ("proj/Screenshot 1.png", "x"),
+        ] {
+            let p = r.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, c).unwrap();
+        }
+        let scopes = Scopes {
+            include: vec![r.to_string_lossy().into_owned()],
+            exclude: vec![],
+            ..Default::default()
+        };
+        let s = store();
+        crawl_moved_in(
+            &s,
+            &scopes,
+            &Ignore::defaults(),
+            true,
+            &r.join("proj"),
+            &|| false,
+        );
+        assert_eq!(
+            rel_paths(&s, r),
+            [
+                "proj/Cargo.toml",
+                "proj/Screenshot 1.png",
+                "proj/main.rs"
+            ],
+            "a moved-in project folder is a subfolder of the chosen root, not a chosen root"
+        );
     }
 
     #[test]
@@ -928,6 +1081,57 @@ mod tests {
             0,
             "an empty scope never wipes the index"
         );
+    }
+
+    #[test]
+    fn purge_keeps_a_chosen_roots_own_documents_but_drops_gated_project_files() {
+        let d = crate::tier1::test_tmp();
+        let r = d.path();
+        for (f, c) in [
+            ("package.json", "{}"),
+            (".git", "gitdir: x"),
+            ("notes.docx", "x"),
+            ("repo/Cargo.toml", "[package]"),
+            ("repo/design.docx", "x"),
+            ("repo/main.rs", "fn main(){}"),
+            ("repo/flower.jpg", "x"),
+        ] {
+            let p = r.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, c).unwrap();
+        }
+        let s = store();
+        {
+            let mut g = s.lock().unwrap();
+            for (n, (f, kind)) in [
+                ("notes.docx", "doc"),
+                ("repo/design.docx", "doc"),
+                ("repo/main.rs", "code"),
+                ("repo/flower.jpg", "image"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let p = r.join(f).to_string_lossy().replace('/', "\\");
+                let key = winseek_store::FileKey {
+                    vol_guid: "v".into(),
+                    frn: n as u64 + 1,
+                };
+                g.upsert_file(&key, &p, 1, 1, kind).unwrap();
+            }
+        }
+        let scopes = Scopes {
+            include: vec![r.to_string_lossy().into_owned()],
+            exclude: vec![],
+            ..Default::default()
+        };
+        // The chosen root's own document stays; inside the nested project only the screenshot
+        // (none here) survives when code search is off.
+        assert_eq!(
+            purge_stale(&s, &scopes, &Ignore::new::<&str>(&[]), false),
+            3
+        );
+        assert_eq!(rel_paths(&s, r), ["notes.docx"]);
     }
 
     #[test]

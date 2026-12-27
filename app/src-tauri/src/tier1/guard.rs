@@ -329,11 +329,13 @@ const PROJECT_MARKER_SUFFIXES: &[&str] = &[
 ];
 
 /// True when a directory holding exactly these entry names is a code project root.
+///
+/// A `.git` entry alone is not enough: a notes or pictures folder kept in git is still not a
+/// code project. A build manifest or a solution/project file (with or without `.git`) is.
 pub fn is_project_root(entry_names: &[String]) -> bool {
     entry_names.iter().any(|n| {
         let l = n.to_ascii_lowercase();
-        l == ".git"
-            || PROJECT_MARKER_FILES.contains(&l.as_str())
+        PROJECT_MARKER_FILES.contains(&l.as_str())
             || PROJECT_MARKER_SUFFIXES.iter().any(|s| l.ends_with(s))
     })
 }
@@ -376,6 +378,67 @@ pub fn code_project_root(path: &str) -> Option<std::path::PathBuf> {
 /// Some ancestor directory of `path` is a code project root.
 pub fn in_code_project(path: &str) -> bool {
     code_project_root(path).is_some()
+}
+
+/// Lowercased path with `/` turned into `\` and trailing separators trimmed (except `C:\`).
+fn norm_cmp_path(p: &str) -> String {
+    let mut s: String = p
+        .chars()
+        .map(|c| if c == '/' { '\\' } else { c })
+        .collect();
+    while s.len() > 1 && s.ends_with('\\') && !s.ends_with(":\\") {
+        s.pop();
+    }
+    s.to_lowercase()
+}
+
+/// Case-insensitive prefix match on a `\` boundary (`C:\a` matches `C:\a\x`, not `C:\ab`).
+fn under_cmp(root_norm: &str, path_norm: &str) -> bool {
+    if path_norm == root_norm {
+        return true;
+    }
+    match path_norm.strip_prefix(root_norm) {
+        Some(rest) => root_norm.ends_with('\\') || rest.starts_with('\\'),
+        None => false,
+    }
+}
+
+/// True when `path` sits inside a code project folder found strictly below `include_root`.
+/// The chosen root itself never counts (whatever markers it or its ancestors hold); a real
+/// project folder found inside it gates its contents.
+fn project_root_below(include_root: &str, path: &str) -> bool {
+    let root = norm_cmp_path(include_root);
+    let path_norm = norm_cmp_path(path);
+    if !under_cmp(&root, &path_norm) || path_norm == root {
+        return false;
+    }
+    let mut dir = Path::new(path).parent();
+    while let Some(d) = dir {
+        let d_norm = norm_cmp_path(&d.to_string_lossy());
+        if d_norm == root {
+            return false; // reached the chosen root: it is exempt
+        }
+        if !under_cmp(&root, &d_norm) {
+            return false;
+        }
+        if dir_is_project_root(d) {
+            return true;
+        }
+        dir = d.parent();
+    }
+    false
+}
+
+/// True when `path` lies inside a code project folder found below one of the include roots.
+///
+/// A chosen include root is read whole whatever project markers it holds (or its ancestors
+/// hold); only a project folder discovered inside it is restricted to code plus screenshots.
+/// Mirrors both the crawler walk and the change feed.
+pub fn in_code_project_in(scopes: &winseek_store::Scopes, path: &str) -> bool {
+    scopes
+        .include
+        .iter()
+        .any(|root| project_root_below(root, path))
 }
 
 const VENDORED_DIRS: &[&str] = &[
@@ -660,9 +723,78 @@ mod tests {
     #[test]
     fn project_markers() {
         assert!(is_project_root(&names(&["src", "Cargo.toml"])));
-        assert!(is_project_root(&names(&[".git", "a.txt"])));
+        assert!(is_project_root(&names(&["package.json"])));
+        // A `.git` folder alone is not a code project: a notes or pictures folder kept in git
+        // is still read whole.
+        assert!(!is_project_root(&names(&[".git", "a.txt"])));
+        assert!(is_project_root(&names(&[".git", "Cargo.toml"])));
         assert!(is_project_root(&names(&["App.sln"])));
         assert!(!is_project_root(&names(&["holiday.jpg", "notes.txt"])));
+    }
+
+    #[test]
+    fn a_chosen_root_is_read_whole_and_only_a_project_inside_it_counts() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("notes");
+        let nested = root.join("repo");
+        let git_only = root.join("pics");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&git_only).unwrap();
+        // The chosen folder itself carries project markers.
+        std::fs::write(root.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(root.join(".git"), "gitdir: x").unwrap();
+        std::fs::write(root.join("todo.docx"), b"x").unwrap();
+        // A .git-only subfolder is not a code project.
+        std::fs::write(git_only.join(".git"), "gitdir: x").unwrap();
+        std::fs::write(git_only.join("trip.jpg"), b"x").unwrap();
+        // A real project folder inside the chosen root is gated.
+        std::fs::write(nested.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(nested.join("notes.docx"), b"x").unwrap();
+
+        let scopes = winseek_store::Scopes {
+            include: vec![root.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let p = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+        assert!(
+            !in_code_project_in(&scopes, &p("todo.docx")),
+            "the chosen root is never project content"
+        );
+        assert!(
+            !in_code_project_in(&scopes, &p(r"pics\trip.jpg")),
+            ".git alone is not a project"
+        );
+        assert!(
+            in_code_project_in(&scopes, &p(r"repo\notes.docx")),
+            "a project folder inside the root is project content"
+        );
+        assert!(
+            !in_code_project_in(
+                &scopes,
+                &d.path().join("elsewhere").join("x.jpg").to_string_lossy()
+            ),
+            "outside every include root nothing counts as project content"
+        );
+        // The chosen root is exempt even when an ancestor is a project (D:\proj\docs).
+        let inner = winseek_store::Scopes {
+            include: vec![nested.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        assert!(
+            !in_code_project_in(&inner, &nested.join("notes.docx").to_string_lossy()),
+            "a chosen root inside a project is indexed whole"
+        );
+        assert!(
+            code_project_root(&nested.join("notes.docx").to_string_lossy()).is_some(),
+            "the unscoped project lookup still finds the enclosing project"
+        );
+        assert!(!in_code_project_in(
+            &inner,
+            &nested
+                .join("src")
+                .join("main.rs")
+                .to_string_lossy()
+        ));
     }
 
     #[test]

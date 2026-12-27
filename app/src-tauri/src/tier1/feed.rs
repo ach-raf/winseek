@@ -15,7 +15,7 @@ use winseek_store::{in_scope_with, Ignore, Scopes, Store};
 
 use super::git;
 
-use super::crawler::{crawl, kind_in, kind_of, skip_attrs, KIND_CODE, KIND_IMAGE};
+use super::crawler::{crawl_moved_in, kind_in, kind_of, skip_attrs, KIND_CODE, KIND_IMAGE};
 use super::gitignore;
 use super::guard;
 use super::identity::{file_info, FileInfo, ATTR_DIRECTORY};
@@ -56,7 +56,7 @@ pub fn map_change(
     is_dir: bool,
 ) -> Vec<StoreOp> {
     let wanted = |p: &str| {
-        kind_in(p, index_code, guard::in_code_project(p)).is_some()
+        kind_in(p, index_code, guard::in_code_project_in(scopes, p)).is_some()
             && in_scope_with(scopes, ignore, p)
     };
     match kind {
@@ -130,6 +130,7 @@ pub fn drop_gitignored(ops: Vec<StoreOp>, ignored: &dyn Fn(&str) -> bool) -> Vec
 /// Returns the number of ops that changed something.
 pub fn apply_ops(
     store: &mut Store,
+    scopes: &Scopes,
     ops: &[StoreOp],
     probe: &dyn Fn(&str) -> io::Result<FileInfo>,
     recrawl: &mut dyn FnMut(&str),
@@ -143,7 +144,8 @@ pub fn apply_ops(
                     path,
                     i.size,
                     i.mtime_ms,
-                    kind_in(path, true, guard::in_code_project(path)).unwrap_or(KIND_IMAGE),
+                    kind_in(path, true, guard::in_code_project_in(scopes, path))
+                        .unwrap_or(KIND_IMAGE),
                 )
                 .is_ok(),
             Err(_) => false, // gone again before we got to it; its Deleted event follows
@@ -319,8 +321,9 @@ pub fn run(t: Arc<Tier1>) {
                         old_path.as_deref(),
                         is_dir,
                     );
-                    let is_code =
-                        |p: &str| kind_in(p, true, guard::in_code_project(p)) == Some(KIND_CODE);
+                    let is_code = |p: &str| {
+                        kind_in(p, true, guard::in_code_project_in(scopes, p)) == Some(KIND_CODE)
+                    };
                     let ops = defer_code(ops, &is_code, &mut held, std::time::Instant::now());
                     if !ops.is_empty() {
                         t.apply_ops(&ops);
@@ -351,13 +354,16 @@ pub fn run(t: Arc<Tier1>) {
 pub fn real_apply(t: &Tier1, ops: &[StoreOp]) -> usize {
     let snap = t.snapshot();
     let recrawl = |dir: &str| {
-        let sub = Scopes {
-            include: vec![dir.to_string()],
-            exclude: snap.scopes.exclude.clone(),
-            ..Default::default()
-        };
-        // The moved-in folder must itself be inside the real scopes (map_change checked that).
-        crawl(&t.store, &sub, &snap.ignore, snap.index_code, &|| false);
+        // The moved-in folder must itself be inside the real scopes (map_change checked that);
+        // it is a subfolder of a chosen root, so a project folder there is gated.
+        crawl_moved_in(
+            &t.store,
+            &snap.scopes,
+            &snap.ignore,
+            snap.index_code,
+            Path::new(dir),
+            &|| false,
+        );
     };
     let ops = if snap.index_code {
         drop_gitignored(ops.to_vec(), &|p| {
@@ -378,7 +384,7 @@ pub fn real_apply(t: &Tier1, ops: &[StoreOp]) -> usize {
         }
         Ok(i)
     };
-    let n = apply_ops(&mut store, ops, &probe, &mut |d| {
+    let n = apply_ops(&mut store, &snap.scopes, ops, &probe, &mut |d| {
         deferred.push(d.to_string())
     });
     drop(store);
@@ -591,6 +597,69 @@ mod tests {
         );
     }
 
+    #[test]
+    fn chosen_root_is_read_whole_and_a_project_folder_inside_it_is_gated() {
+        let d = crate::tier1::test_tmp();
+        let root = d.path().join("notes");
+        let nested = root.join("repo");
+        let git_only = root.join("pics");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&git_only).unwrap();
+        // The chosen folder holds project markers itself.
+        std::fs::write(root.join("package.json"), b"{}").unwrap();
+        std::fs::write(root.join(".git"), b"gitdir: x").unwrap();
+        std::fs::write(root.join("todo.docx"), b"x").unwrap();
+        std::fs::write(root.join("main.rs"), b"fn main(){}").unwrap();
+        // A .git-only subfolder is not a code project.
+        std::fs::write(git_only.join(".git"), b"gitdir: x").unwrap();
+        std::fs::write(git_only.join("trip.jpg"), b"x").unwrap();
+        // A real project folder inside the chosen root is gated.
+        std::fs::write(nested.join("Cargo.toml"), b"[package]").unwrap();
+        std::fs::write(nested.join("design.docx"), b"x").unwrap();
+        std::fs::write(nested.join("main.rs"), b"fn main(){}").unwrap();
+        std::fs::write(nested.join("shot.png"), b"x").unwrap();
+        let scopes = Scopes {
+            include: vec![root.to_string_lossy().into_owned()],
+            ..Default::default()
+        };
+        let m = |idx: bool, p: &std::path::Path| {
+            map_change(
+                &scopes,
+                &Ignore::new::<&str>(&[]),
+                idx,
+                ChangeKind::Created,
+                &p.to_string_lossy(),
+                None,
+                false,
+            )
+        };
+        let up = |p: &std::path::Path| {
+            vec![StoreOp::Upsert {
+                path: p.to_string_lossy().into_owned(),
+            }]
+        };
+        // Documents in the chosen root are wanted even with its markers and code search off.
+        assert_eq!(m(false, &root.join("todo.docx")), up(&root.join("todo.docx")));
+        // A .git-only folder is not gated.
+        assert_eq!(
+            m(false, &git_only.join("trip.jpg")),
+            up(&git_only.join("trip.jpg"))
+        );
+        // The nested project skips its documents/photos unless code search is on...
+        assert!(m(false, &nested.join("design.docx")).is_empty());
+        assert_eq!(
+            m(true, &nested.join("main.rs")),
+            up(&nested.join("main.rs"))
+        );
+        // ...and in a project only screenshots are image content.
+        assert!(m(false, &nested.join("shot.png")).is_empty());
+        // Code files at the chosen root follow index_code like any other folder.
+        assert!(m(false, &root.join("main.rs")).is_empty());
+        assert_eq!(m(true, &root.join("main.rs")), up(&root.join("main.rs")));
+        // Outside the include roots nothing is wanted.
+        assert!(m(false, &d.path().join("other").join("a.jpg")).is_empty());
+    }
+
     fn store() -> Store {
         let m = IndexMeta {
             model_id: "t".into(),
@@ -623,7 +692,9 @@ mod tests {
         let mut s = store();
         let mut deferred = Vec::new();
         let run = |s: &mut Store, ops: Vec<StoreOp>, d: &mut Vec<String>| {
-            apply_ops(s, &ops, &fake_probe, &mut |p| d.push(p.to_string()))
+            apply_ops(s, &scopes(), &ops, &fake_probe, &mut |p| {
+                d.push(p.to_string())
+            })
         };
         assert_eq!(
             run(
