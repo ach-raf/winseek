@@ -245,14 +245,26 @@ pub struct Frame {
     pub jpeg: Vec<u8>,
 }
 
+/// Why the media tool stopped: indexing was paused (the file stays queued), or ffmpeg failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaError {
+    Paused,
+    Failed(String),
+}
+
 /// What the pass needs from ffmpeg. The real one is [`Ffmpeg`]; tests inject a fake.
 pub trait MediaTool {
     /// Is the sidecar installed (cheap; called every pass)?
     fn available(&self) -> bool;
     /// The first audio stream as PCM; empty (zero seconds) when the file has none.
-    fn decode_audio(&self, path: &Path) -> Result<Pcm, String>;
+    fn decode_audio(&self, path: &Path, paused: &AtomicBool) -> Result<Pcm, MediaError>;
     /// At most `max` frames, one per shot.
-    fn shot_frames(&self, path: &Path, max: usize) -> Result<Vec<Frame>, String>;
+    fn shot_frames(
+        &self,
+        path: &Path,
+        max: usize,
+        paused: &AtomicBool,
+    ) -> Result<Vec<Frame>, MediaError>;
 }
 
 /// Where ffmpeg is: `WINSEEK_FFMPEG` if it points at a file, else the pinned install.
@@ -318,16 +330,17 @@ fn registry_path_dirs() -> Vec<PathBuf> {
         r"HKCU\Environment",
         r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
     ] {
-        let res = Command::new("reg")
-            .args(["query", key, "/v", "Path"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Some(v) = res
-            .ok()
-            .and_then(|o| parse_reg_value(&String::from_utf8_lossy(&o.stdout)))
-        {
+        let mut cmd = Command::new("reg");
+        cmd.args(["query", key, "/v", "Path"])
+            .creation_flags(CREATE_NO_WINDOW);
+        let o = match winseek_llama::job::output_with_timeout(&mut cmd, Duration::from_secs(3)) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("winseek: reg query {key} failed: {e}");
+                continue;
+            }
+        };
+        if let Some(v) = parse_reg_value(&String::from_utf8_lossy(&o.stdout)) {
             out.extend(
                 expand_env(&v)
                     .split(';')
@@ -409,27 +422,21 @@ fn path_candidates(
         .collect()
 }
 
-/// Run a tool for its stdout, giving up after `limit` (a wedged shim must not wedge the worker).
+/// Run a tool for its stdout, giving up after `limit` and killing its process tree (a wedged
+/// shim must not wedge the worker or leave a probe running).
 fn stdout_of(exe: &Path, args: &[&str], limit: Duration) -> Option<String> {
-    let (exe, args) = (
-        exe.to_path_buf(),
-        args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-    );
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let o = Command::new(exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let _ = tx.send(
-            o.ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned()),
-        );
-    });
-    rx.recv_timeout(limit).ok().flatten()
+    let mut cmd = Command::new(exe);
+    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
+    let out = match winseek_llama::job::output_with_timeout(&mut cmd, limit) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("winseek: {} probe failed: {e}", exe.display());
+            return None;
+        }
+    };
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Does `-version` / `-decoders` / `-filters` output describe a build that can do our jobs: it is
@@ -546,16 +553,23 @@ impl Drop for TempDir {
     }
 }
 
-/// Run ffmpeg with `args`, capturing stderr, killing it after `timeout`. `Ok(stderr)` on exit 0.
-fn run(exe: &Path, args: &[std::ffi::OsString], timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new(exe)
-        .args(args)
+/// Run ffmpeg with `args`, capturing stderr, killing it after `timeout` or as soon as `paused`
+/// turns true. The child is in the shared kill-on-close job so app exit never orphans it.
+/// `Ok(stderr)` on exit 0.
+fn run(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+    timeout: Duration,
+    paused: &AtomicBool,
+) -> Result<String, MediaError> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-        .spawn()
-        .map_err(|e| format!("ffmpeg: {e}"))?;
+        .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    let mut child = winseek_llama::job::spawn_assigned(&mut cmd)
+        .map_err(|e| MediaError::Failed(format!("ffmpeg: {e}")))?;
     // stderr is drained on its own thread: a full pipe would block ffmpeg forever
     let mut err = child.stderr.take().expect("piped");
     let reader = std::thread::spawn(move || {
@@ -565,16 +579,27 @@ fn run(exe: &Path, args: &[std::ffi::OsString], timeout: Duration) -> Result<Str
     });
     let start = Instant::now();
     let status = loop {
+        if paused.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err(MediaError::Paused);
+        }
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() > timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = reader.join();
-                return Err("ffmpeg: timed out".into());
+                return Err(MediaError::Failed("ffmpeg: timed out".into()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => return Err(format!("ffmpeg: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(MediaError::Failed(format!("ffmpeg: {e}")));
+            }
         }
     };
     let stderr = reader.join().unwrap_or_default();
@@ -582,10 +607,10 @@ fn run(exe: &Path, args: &[std::ffi::OsString], timeout: Duration) -> Result<Str
         Ok(stderr)
     } else {
         let tail: Vec<&str> = stderr.lines().rev().take(3).collect();
-        Err(format!(
+        Err(MediaError::Failed(format!(
             "ffmpeg: {}",
             tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
-        ))
+        )))
     }
 }
 
@@ -598,8 +623,9 @@ impl MediaTool for Ffmpeg {
         locate_ffmpeg().is_some()
     }
 
-    fn decode_audio(&self, path: &Path) -> Result<Pcm, String> {
-        let exe = locate_ffmpeg().ok_or("ffmpeg is not installed")?;
+    fn decode_audio(&self, path: &Path, paused: &AtomicBool) -> Result<Pcm, MediaError> {
+        let exe = locate_ffmpeg()
+            .ok_or_else(|| MediaError::Failed("ffmpeg is not installed".into()))?;
         let out = temp_path("a", ".pcm");
         let args = [
             os("-v"),
@@ -621,12 +647,12 @@ impl MediaTool for Ffmpeg {
             os("-y"),
             out.as_os_str().to_owned(),
         ];
-        if let Err(e) = run(&exe, &args, FFMPEG_TIMEOUT) {
+        if let Err(e) = run(&exe, &args, FFMPEG_TIMEOUT, paused) {
             let _ = std::fs::remove_file(&out);
             return Err(e);
         }
         let len = std::fs::metadata(&out)
-            .map_err(|e| format!("decoded audio: {e}"))?
+            .map_err(|e| MediaError::Failed(format!("decoded audio: {e}")))?
             .len();
         Ok(Pcm {
             src: PcmSrc::File {
@@ -636,10 +662,17 @@ impl MediaTool for Ffmpeg {
         })
     }
 
-    fn shot_frames(&self, path: &Path, max: usize) -> Result<Vec<Frame>, String> {
-        let exe = locate_ffmpeg().ok_or("ffmpeg is not installed")?;
+    fn shot_frames(
+        &self,
+        path: &Path,
+        max: usize,
+        paused: &AtomicBool,
+    ) -> Result<Vec<Frame>, MediaError> {
+        let exe = locate_ffmpeg()
+            .ok_or_else(|| MediaError::Failed("ffmpeg is not installed".into()))?;
         let dir = TempDir(temp_path("f", ""));
-        std::fs::create_dir_all(&dir.0).map_err(|e| format!("temp dir: {e}"))?;
+        std::fs::create_dir_all(&dir.0)
+            .map_err(|e| MediaError::Failed(format!("temp dir: {e}")))?;
         let long = FRAME_LONG_SIDE;
         let vf = format!(
             "select='{}',scale='if(gt(iw,ih),{long},-2)':'if(gt(iw,ih),-2,{long})',showinfo",
@@ -667,10 +700,10 @@ impl MediaTool for Ffmpeg {
             os("-y"),
             pattern.as_os_str().to_owned(),
         ];
-        let stderr = run(&exe, &args, FFMPEG_TIMEOUT)?;
+        let stderr = run(&exe, &args, FFMPEG_TIMEOUT, paused)?;
         let times = parse_showinfo_times(&stderr);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir.0)
-            .map_err(|e| format!("frames: {e}"))?
+            .map_err(|e| MediaError::Failed(format!("frames: {e}")))?
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "jpg"))
@@ -680,7 +713,8 @@ impl MediaTool for Ffmpeg {
         for (f, t) in files.iter().zip(times) {
             out.push(Frame {
                 t,
-                jpeg: std::fs::read(f).map_err(|e| format!("frame: {e}"))?,
+                jpeg: std::fs::read(f)
+                    .map_err(|e| MediaError::Failed(format!("frame: {e}")))?,
             });
         }
         Ok(out)
@@ -741,6 +775,9 @@ where
             _ => {}
         }
         for one in group {
+            if paused.load(Ordering::Relaxed) {
+                return Err(Stop::Paused);
+            }
             match call(&mut **lock(embedder), std::slice::from_ref(one)) {
                 Ok(mut v) if v.len() == 1 => out.push(Some(v.remove(0))),
                 Err(EmbedError::ModelsMissing) => return Err(Stop::ModelsMissing),
@@ -779,6 +816,9 @@ pub fn run_file(
     max_strikes: u32,
 ) -> Result<Step, String> {
     let path = Path::new(&f.path);
+    if paused.load(Ordering::Relaxed) {
+        return Ok(Step::Paused);
+    }
     if f.size > MAX_FILE_BYTES {
         lock(store).skip(f.id, "too_large").map_err(db)?;
         return Ok(Step::Handled);
@@ -810,10 +850,16 @@ pub fn run_file(
     let mut next = 0u32;
 
     if f.kind == KIND_VIDEO {
-        let frames = match tool.shot_frames(path, MAX_FRAMES) {
+        let frames = match tool.shot_frames(path, MAX_FRAMES, paused) {
             Ok(fr) => fr,
-            Err(e) => return fail_or_retry(store, f, &e, strikes, max_strikes, false),
+            Err(MediaError::Paused) => return Ok(Step::Paused),
+            Err(MediaError::Failed(e)) => {
+                return fail_or_retry(store, f, &e, strikes, max_strikes, false)
+            }
         };
+        if paused.load(Ordering::Relaxed) {
+            return Ok(Step::Paused);
+        }
         // canonical 768 px JPEGs; a frame that will not decode is dropped
         let ready: Vec<(f64, Vec<u8>)> = frames
             .into_iter()
@@ -840,10 +886,14 @@ pub fn run_file(
         }
     }
 
+    if paused.load(Ordering::Relaxed) {
+        return Ok(Step::Paused);
+    }
     // the soundtrack
-    let pcm = match tool.decode_audio(path) {
+    let pcm = match tool.decode_audio(path, paused) {
         Ok(p) => p,
-        Err(e) => {
+        Err(MediaError::Paused) => return Ok(Step::Paused),
+        Err(MediaError::Failed(e)) => {
             // a video whose frames were stored is still searchable; an audio file with no decode is not
             if f.kind == KIND_VIDEO && !chunks.is_empty() {
                 Pcm::from_bytes(Vec::new())
@@ -856,6 +906,9 @@ pub fn run_file(
     let mut wavs: Vec<(f64, f64, Vec<u8>)> = Vec::with_capacity(plan.len().min(AUDIO_BATCH));
     // windows are cut (and embedded) a batch at a time so memory stays at a few clips
     for group in plan.chunks(AUDIO_BATCH) {
+        if paused.load(Ordering::Relaxed) {
+            return Ok(Step::Paused);
+        }
         wavs.clear();
         for &(a, b) in group {
             match pcm.window_wav(a, b) {
@@ -1179,6 +1232,22 @@ frame=    2 fps=0.0\n";
     }
 
     #[test]
+    fn stdout_of_times_out_and_kills_a_hung_probe() {
+        let start = Instant::now();
+        let out = stdout_of(
+            Path::new("cmd"),
+            &["/C", "ping -n 30 127.0.0.1 > NUL"],
+            Duration::from_millis(250),
+        );
+        assert!(out.is_none(), "a hung probe yields no output");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "probe waited {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
     fn a_build_must_decode_the_common_codecs_and_have_the_shot_filters() {
         let dec = " A....D aac                  AAC\n A....D mp3   MP3\n A....D flac  FLAC\n V....D h264  H.264\n";
         let fil = " T. select  Select frames\n .. scale   Scale\n .. showinfo Show\n";
@@ -1209,9 +1278,9 @@ frame=    2 fps=0.0\n";
         fn available(&self) -> bool {
             true
         }
-        fn decode_audio(&self, _: &Path) -> Result<Pcm, String> {
+        fn decode_audio(&self, _: &Path, _: &AtomicBool) -> Result<Pcm, MediaError> {
             if self.fail_audio {
-                return Err("ffmpeg: boom".into());
+                return Err(MediaError::Failed("ffmpeg: boom".into()));
             }
             Ok(Pcm::from_bytes(vec![
                 0u8;
@@ -1219,7 +1288,12 @@ frame=    2 fps=0.0\n";
                     as usize
             ]))
         }
-        fn shot_frames(&self, _: &Path, max: usize) -> Result<Vec<Frame>, String> {
+        fn shot_frames(
+            &self,
+            _: &Path,
+            max: usize,
+            _: &AtomicBool,
+        ) -> Result<Vec<Frame>, MediaError> {
             let img = image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8, y as u8, 9]));
             let mut jpg = Vec::new();
             image::DynamicImage::ImageRgb8(img)
@@ -1320,6 +1394,68 @@ frame=    2 fps=0.0\n";
 
     fn boxed(e: FakeEmbedder) -> Mutex<Box<dyn Embedder + Send>> {
         Mutex::new(Box::new(e))
+    }
+
+    /// Flips the pause flag as soon as it has embedded one batch (simulates the user pausing while
+    /// a file is mid-flight).
+    struct PausingEmbedder {
+        inner: FakeEmbedder,
+        paused: std::sync::Arc<AtomicBool>,
+    }
+
+    impl Embedder for PausingEmbedder {
+        fn embed_images(&mut self, j: &[Vec<u8>]) -> ER<Vec<Vec<f32>>> {
+            let v = self.inner.embed_images(j)?;
+            self.paused.store(true, Ordering::SeqCst);
+            Ok(v)
+        }
+        fn embed_audio(&mut self, w: &[Vec<u8>]) -> ER<Vec<Vec<f32>>> {
+            let v = self.inner.embed_audio(w)?;
+            self.paused.store(true, Ordering::SeqCst);
+            Ok(v)
+        }
+        fn embed_query(&mut self, q: &str) -> ER<Vec<f32>> {
+            self.inner.embed_query(q)
+        }
+        fn meta(&self) -> IndexMeta {
+            self.inner.meta()
+        }
+    }
+
+    #[test]
+    fn pause_before_or_during_a_media_file_leaves_it_queued() {
+        let tool = FakeTool {
+            frames: vec![0.0],
+            audio_secs: 30.0,
+            fail_audio: false,
+        };
+        // Paused before the file starts: nothing is done and the file stays queued.
+        let (store, f, _d) = rig("video", b"video-bytes");
+        let emb = boxed(FakeEmbedder::new(true));
+        let step = run_file(
+            &tool,
+            &store,
+            &emb,
+            &AtomicBool::new(true),
+            &f,
+            &mut HashMap::new(),
+            3,
+        )
+        .unwrap();
+        assert_eq!(step, Step::Paused);
+        assert_eq!(store.lock().unwrap().stats().unwrap().pending, 1);
+
+        // Pause arriving while the frames embed stops before the audio decode and stores nothing.
+        let (store, f, _d) = rig("video", b"video-bytes");
+        let paused = std::sync::Arc::new(AtomicBool::new(false));
+        let emb: Mutex<Box<dyn Embedder + Send>> = Mutex::new(Box::new(PausingEmbedder {
+            inner: FakeEmbedder::new(true),
+            paused: paused.clone(),
+        }));
+        let step = run_file(&tool, &store, &emb, &paused, &f, &mut HashMap::new(), 3).unwrap();
+        assert_eq!(step, Step::Paused);
+        let st = store.lock().unwrap().stats().unwrap();
+        assert_eq!((st.done, st.pending), (0, 1), "nothing stored, file queued");
     }
 
     #[test]
@@ -1703,11 +1839,12 @@ frame=    2 fps=0.0\n";
             a("-y"),
             clip.as_os_str().to_owned(),
         ];
-        run(&exe, &args, Duration::from_secs(120)).expect("synth");
+        let running = AtomicBool::new(false);
+        run(&exe, &args, Duration::from_secs(120), &running).expect("synth");
         let tool = Ffmpeg;
-        let pcm = tool.decode_audio(&clip).unwrap();
+        let pcm = tool.decode_audio(&clip, &running).unwrap();
         assert!((pcm.seconds() - 70.0).abs() < 1.0, "{}", pcm.seconds());
-        let frames = tool.shot_frames(&clip, MAX_FRAMES).unwrap();
+        let frames = tool.shot_frames(&clip, MAX_FRAMES, &running).unwrap();
         let ts: Vec<f64> = frames.iter().map(|f| f.t).collect();
         eprintln!("shot times: {ts:?}");
         assert!(

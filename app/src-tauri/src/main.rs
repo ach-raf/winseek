@@ -326,6 +326,13 @@ fn main() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running winseek app");
+        .build(tauri::generate_context!())
+        .expect("error while building winseek app")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Fallback for every helper child (llama-server, ffmpeg, probes, git): the shared
+                // kill-on-close job also dies with the process, but exit kills them deterministically.
+                winseek_llama::job::terminate_all();
+            }
+        });
 }

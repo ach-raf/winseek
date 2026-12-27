@@ -1,8 +1,13 @@
 //! GPU / backend detection.
 
 use std::process::Command;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+/// Probes run once per process; a wedged `nvidia-smi` / PowerShell must not hang startup forever.
+pub const NVIDIA_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const ADAPTER_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,7 +96,7 @@ fn is_software_adapter(name: &str) -> bool {
     n.contains("microsoft") || n.contains("remote") || n.contains("virtual") || n.contains("basic")
 }
 
-fn run(program: &str, args: &[&str]) -> Option<String> {
+fn run(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args);
     #[cfg(windows)]
@@ -99,7 +104,13 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let out = cmd.output().ok()?;
+    let out = match crate::job::output_with_timeout(&mut cmd, timeout) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("winseek: {program} probe failed: {e}");
+            return None;
+        }
+    };
     if !out.status.success() {
         return None;
     }
@@ -111,6 +122,7 @@ pub fn detect_backend() -> Detected {
     let nv = run(
         "nvidia-smi",
         &["--query-gpu=name,driver_version", "--format=csv,noheader"],
+        NVIDIA_PROBE_TIMEOUT,
     );
     let adapters = if nv.is_some() {
         None
@@ -123,6 +135,7 @@ pub fn detect_backend() -> Detected {
                 "-Command",
                 "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
             ],
+            ADAPTER_PROBE_TIMEOUT,
         )
     };
     select_backend(nv.as_deref(), adapters.as_deref())
@@ -158,6 +171,23 @@ mod tests {
         );
         assert_eq!(d.backend, Backend::Vulkan);
         assert_eq!(d.gpu_name.as_deref(), Some("AMD Radeon RX 6600"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_hung_probe_times_out_instead_of_blocking_startup() {
+        let start = std::time::Instant::now();
+        let r = run(
+            "cmd",
+            &["/C", "ping -n 30 127.0.0.1 > NUL"],
+            Duration::from_millis(250),
+        );
+        assert!(r.is_none(), "timed-out probe is no output");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            start.elapsed()
+        );
     }
 
     #[test]

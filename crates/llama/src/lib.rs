@@ -7,6 +7,7 @@ pub mod embed;
 pub mod fetch;
 pub mod import;
 pub mod install;
+pub mod job;
 pub mod manifest;
 pub mod parse;
 pub mod prep;

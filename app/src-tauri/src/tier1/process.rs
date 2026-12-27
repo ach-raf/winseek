@@ -35,6 +35,15 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// A file whose batches keep failing as part of an all-failed batch is marked failed after this many strikes.
 pub const MAX_STRIKES: u32 = 3;
 
+/// What one `process_text` call did with a file.
+#[derive(Debug, PartialEq, Eq)]
+enum TextStep {
+    /// Resolved this pass (done / failed / skipped / deferred).
+    Handled,
+    /// Paused mid-file: the file stays queued.
+    Paused,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Pass {
     /// Nothing pending.
@@ -340,8 +349,30 @@ impl Processor {
         let (images, others): (Vec<PendingFile>, Vec<PendingFile>) =
             pending.into_iter().partition(|f| f.kind == KIND_IMAGE);
         for f in others {
-            self.process_text(store, Some(embedder), &f)?;
-            handled += 1;
+            if paused.load(Ordering::Relaxed) {
+                return Ok(if handled > 0 {
+                    Pass::Progress(handled)
+                } else {
+                    Pass::Paused
+                });
+            }
+            match self.process_text(store, Some(embedder), &f, paused)? {
+                TextStep::Handled => handled += 1,
+                TextStep::Paused => {
+                    return Ok(if handled > 0 {
+                        Pass::Progress(handled)
+                    } else {
+                        Pass::Paused
+                    })
+                }
+            }
+        }
+        if paused.load(Ordering::Relaxed) {
+            return Ok(if handled > 0 {
+                Pass::Progress(handled)
+            } else {
+                Pass::Paused
+            });
         }
         // Reading + hashing, then decoding + resizing, run on all cores: one thread per file made the
         // CPU the bottleneck of photo folders while the GPU waited.
@@ -426,6 +457,9 @@ impl Processor {
         // What became of the first file of a hash that did not decode: its twins share the verdict.
         let mut refused: HashMap<String, Refusal> = HashMap::new();
         for ((f, bytes, hash), first) in todo.into_iter().zip(first_of) {
+            if paused.load(Ordering::Relaxed) {
+                break; // the rest stays queued for the next pass
+            }
             if !first {
                 match by_hash.get(&hash) {
                     Some(&slot) => prepared.push(Prepared {
@@ -467,9 +501,6 @@ impl Processor {
         }
 
         self.record_ocr_flag(store, ocr_unavailable, ocr_ran);
-        if prepared.is_empty() {
-            return Ok(Pass::Progress(handled));
-        }
         if paused.load(Ordering::Relaxed) {
             return Ok(if handled > 0 {
                 Pass::Progress(handled)
@@ -477,9 +508,19 @@ impl Processor {
                 Pass::Paused
             });
         }
+        if prepared.is_empty() {
+            return Ok(Pass::Progress(handled));
+        }
 
-        let vectors = match self.embed_all(embedder, &jpegs) {
+        let vectors = match self.embed_all(embedder, &jpegs, paused) {
             Ok(v) => v,
+            Err(Failure::Paused) => {
+                return Ok(if handled > 0 {
+                    Pass::Progress(handled)
+                } else {
+                    Pass::Paused
+                })
+            }
             Err(Failure::ModelsMissing) => return Ok(Pass::ModelsMissing),
             // The parser holds the GPU: not the files' fault. The worker unloads the parser and retries.
             Err(Failure::Systemic(msg)) if is_gpu_busy(&msg) => {
@@ -510,6 +551,13 @@ impl Processor {
             }
         };
 
+        if paused.load(Ordering::Relaxed) {
+            return Ok(if handled > 0 {
+                Pass::Progress(handled)
+            } else {
+                Pass::Paused
+            });
+        }
         let text_vecs = Self::embed_ocr_texts(embedder, &ocr_by_slot);
 
         for p in prepared {
@@ -607,13 +655,17 @@ impl Processor {
         store: &Mutex<Store>,
         embedder: Option<&Mutex<Box<dyn Embedder + Send>>>,
         f: &PendingFile,
-    ) -> Result<(), String> {
-        match super::catch_panic(|| self.process_text_inner(store, embedder, f)) {
+        paused: &AtomicBool,
+    ) -> Result<TextStep, String> {
+        match super::catch_panic(|| self.process_text_inner(store, embedder, f, paused)) {
             Ok(r) => r,
             Err(msg) => {
                 let detail = format!("panic: {msg}");
                 eprintln!("winseek: indexing panic for {}: {detail}", f.path);
-                lock(store).fail(f.id, &detail).map_err(|e| e.to_string())
+                lock(store)
+                    .fail(f.id, &detail)
+                    .map(|_| TextStep::Handled)
+                    .map_err(|e| e.to_string())
             }
         }
     }
@@ -623,37 +675,48 @@ impl Processor {
         store: &Mutex<Store>,
         embedder: Option<&Mutex<Box<dyn Embedder + Send>>>,
         f: &PendingFile,
-    ) -> Result<(), String> {
+        paused: &AtomicBool,
+    ) -> Result<TextStep, String> {
         let db = |e: winseek_store::Error| e.to_string();
+        let done = |r: Result<(), winseek_store::Error>| r.map(|_| TextStep::Handled).map_err(db);
+        if paused.load(Ordering::Relaxed) {
+            return Ok(TextStep::Paused);
+        }
         let limit = if f.kind == KIND_PDF {
             pdf::MAX_FILE_BYTES
         } else {
             extract::MAX_FILE_BYTES
         };
         if f.size > limit {
-            return lock(store).skip(f.id, "too_large").map_err(db);
+            return done(lock(store).skip(f.id, "too_large"));
         }
         let bytes = match guard::read_guarded(Path::new(&f.path)) {
             Ok(b) => b,
             Err(e) => {
                 return match guard::skip_reason(&e) {
-                    Some(r) => lock(store).skip(f.id, r).map_err(db),
-                    None => lock(store).fail(f.id, &format!("read: {e}")).map_err(db),
+                    Some(r) => done(lock(store).skip(f.id, r)),
+                    None => lock(store)
+                        .fail(f.id, &format!("read: {e}"))
+                        .map(|_| TextStep::Handled)
+                        .map_err(db),
                 }
             }
         };
         if bytes.len() as u64 > limit {
-            return lock(store).skip(f.id, "too_large").map_err(db);
+            return done(lock(store).skip(f.id, "too_large"));
         }
         if bytes.iter().take(4096).all(|&b| b == 0) {
-            return lock(store).skip(f.id, "empty_file").map_err(db);
+            return done(lock(store).skip(f.id, "empty_file"));
         }
         let hash = sha256_hex(&bytes);
         if lock(store).has_content(&hash).map_err(db)? {
-            return lock(store).complete(f.id, &hash, &[], &[]).map_err(db);
+            return done(lock(store).complete(f.id, &hash, &[], &[]));
+        }
+        if paused.load(Ordering::Relaxed) {
+            return Ok(TextStep::Paused);
         }
         let items = if f.kind == KIND_PDF {
-            match self.extract_pdf(store, &bytes, 1, pdf::HEAD_PAGES, 0, PDF_MAX_CHUNKS) {
+            match self.extract_pdf(store, &bytes, 1, pdf::HEAD_PAGES, 0, PDF_MAX_CHUNKS, paused) {
                 Ok((items, total_pages)) => {
                     // Long documents: the head is searchable at once, the rest follows in the background.
                     if total_pages > pdf::HEAD_PAGES {
@@ -667,21 +730,24 @@ impl Processor {
                     }
                     items
                 }
-                Err(Stop::Skip(reason)) => return lock(store).skip(f.id, reason).map_err(db),
-                Err(Stop::Fail(msg)) => return guard::fail_file(store, f.id, &f.path, &msg),
+                Err(Stop::Skip(reason)) => return done(lock(store).skip(f.id, reason)),
+                Err(Stop::Fail(msg)) => {
+                    return guard::fail_file(store, f.id, &f.path, &msg)
+                        .map(|_| TextStep::Handled)
+                }
                 Err(Stop::Defer) => {
                     self.pdf_block_until = Some(Instant::now() + PDF_RETRY);
-                    return Ok(()); // stays queued
+                    return Ok(TextStep::Handled); // stays queued
                 }
+                Err(Stop::Paused) => return Ok(TextStep::Paused),
             }
         } else {
             let doc = match extract::extract_file(&f.path, &bytes) {
                 Ok(d) => d,
-                Err(ExtractError::Skip(reason)) => {
-                    return lock(store).skip(f.id, reason).map_err(db)
-                }
+                Err(ExtractError::Skip(reason)) => return done(lock(store).skip(f.id, reason)),
                 Err(ExtractError::Failed(msg)) => {
                     return guard::fail_file(store, f.id, &f.path, &msg)
+                        .map(|_| TextStep::Handled)
                 }
             };
             // Code is chunked by whole lines (the locator points at lines, not chars).
@@ -693,7 +759,10 @@ impl Processor {
         };
         drop(bytes);
         if items.is_empty() {
-            return lock(store).skip(f.id, "no_text").map_err(db);
+            return done(lock(store).skip(f.id, "no_text"));
+        }
+        if paused.load(Ordering::Relaxed) {
+            return Ok(TextStep::Paused);
         }
         let texts = item_texts(&items);
         // A code stretch embeds under its path in the repo (where it lives is context; DigUp's
@@ -707,14 +776,15 @@ impl Processor {
             None => lock(store)
                 .complete_text_only(f.id, &hash, &item_pending(&items), &texts)
                 .map_err(db),
-            Some(embedder) => match embed_items(embedder, &items, &title) {
+            Some(embedder) => match embed_items(embedder, &items, &title, paused) {
                 Ok(vectors) => lock(store)
                     .complete(f.id, &hash, &vectors, &texts)
                     .map_err(db),
-                Err(EmbedError::ModelsMissing) => lock(store)
+                Err(EmbedStop::Paused) => return Ok(TextStep::Paused),
+                Err(EmbedStop::ModelsMissing) => lock(store)
                     .complete_text_only(f.id, &hash, &item_pending(&items), &texts)
                     .map_err(db),
-                Err(EmbedError::Other(_)) => {
+                Err(EmbedStop::Other(_)) => {
                     lock(store).complete(f.id, &hash, &[], &texts).map_err(db)
                 }
             },
@@ -727,7 +797,7 @@ impl Processor {
                     .map_err(db)?;
             }
         }
-        stored
+        stored.map(|_| TextStep::Handled)
     }
 
     /// Text chunks per page; scanned pages are OCR-ed and also kept as page images. Chunk numbers
@@ -742,7 +812,11 @@ impl Processor {
         to: u32,
         first_chunk: u32,
         max_text_chunks: usize,
+        paused: &AtomicBool,
     ) -> Result<(Vec<Item>, u32), Stop> {
+        if paused.load(Ordering::Relaxed) {
+            return Err(Stop::Paused);
+        }
         let rt = (self.pdf_runtime)().map_err(|_| Stop::Defer)?;
         let read = match pdf::read_pdf_range(rt, bytes, true, from, to) {
             Ok(r) => r,
@@ -756,6 +830,9 @@ impl Processor {
         let total_pages = read.total_pages;
         let (mut ocr_unavailable, mut ocr_ran) = (false, false);
         for page in read.pages {
+            if paused.load(Ordering::Relaxed) {
+                return Err(Stop::Paused);
+            }
             let mut page_texts: Vec<Chunk> =
                 chunk::chunk_page(&page.text, page.page, PDF_PAGE_CHUNKS);
             let mut image: Option<Vec<u8>> = None;
@@ -850,12 +927,14 @@ impl Processor {
             let n = lock(store).next_chunk(&job.hash).map_err(db)?;
             (n, PDF_TAIL_MAX_CHUNKS.saturating_sub(n) as usize)
         };
-        let (items, _) = match self.extract_pdf(store, &bytes, job.next_page, to, first, budget) {
-            Ok(x) => x,
-            Err(Stop::Defer) => {
-                self.pdf_block_until = Some(Instant::now() + PDF_RETRY);
-                return Ok(Pass::Idle);
-            }
+        let (items, _) =
+            match self.extract_pdf(store, &bytes, job.next_page, to, first, budget, paused) {
+                Ok(x) => x,
+                Err(Stop::Paused) => return Ok(Pass::Paused),
+                Err(Stop::Defer) => {
+                    self.pdf_block_until = Some(Instant::now() + PDF_RETRY);
+                    return Ok(Pass::Idle);
+                }
             Err(Stop::Skip(reason)) => {
                 return lock(store)
                     .fail_tail(&job.hash, reason)
@@ -874,13 +953,14 @@ impl Processor {
         let vectors = if items.is_empty() {
             Vec::new()
         } else {
-            match embed_items(embedder, &items, &file_title(&job.path)) {
+            match embed_items(embedder, &items, &file_title(&job.path), paused) {
                 Ok(v) => v,
-                Err(EmbedError::ModelsMissing) => return Ok(Pass::ModelsMissing),
-                Err(EmbedError::Other(msg)) if is_gpu_busy(&msg) => {
+                Err(EmbedStop::Paused) => return Ok(Pass::Paused),
+                Err(EmbedStop::ModelsMissing) => return Ok(Pass::ModelsMissing),
+                Err(EmbedStop::Other(msg)) if is_gpu_busy(&msg) => {
                     return Ok(Pass::EmbedFailed(msg))
                 }
-                Err(EmbedError::Other(msg)) => {
+                Err(EmbedStop::Other(msg)) => {
                     if lock(store).bump_tail(&job.hash, &msg).map_err(db)? < UPGRADE_STRIKES {
                         lock(embedder).reset();
                         return Ok(Pass::EmbedFailed(msg));
@@ -919,10 +999,22 @@ impl Processor {
             .map_err(|e| e.to_string())?;
         let mut handled = 0usize;
         for f in pending {
-            self.process_text(store, None, &f)?;
-            handled += 1;
+            match self.process_text(store, None, &f, paused)? {
+                TextStep::Handled => handled += 1,
+                TextStep::Paused => {
+                    return Ok(if handled > 0 {
+                        Pass::Progress(handled)
+                    } else {
+                        Pass::Paused
+                    })
+                }
+            }
             if paused.load(Ordering::Relaxed) {
-                return Ok(Pass::Progress(handled));
+                return Ok(if handled > 0 {
+                    Pass::Progress(handled)
+                } else {
+                    Pass::Paused
+                });
             }
         }
         // Screenshots: look at the next few queued images by id; the rest wait for the image model.
@@ -1049,6 +1141,13 @@ impl Processor {
         }
         let mut handled = 0usize;
         for f in files {
+            if paused.load(Ordering::Relaxed) {
+                return Ok(if handled > 0 {
+                    Pass::Progress(handled)
+                } else {
+                    Pass::Paused
+                });
+            }
             let (pend, texts) = {
                 let s = lock(store);
                 (
@@ -1076,27 +1175,34 @@ impl Processor {
             if !images.is_empty() {
                 items.extend(self.rebuild_images(&f, &images));
             }
-            match embed_items(embedder, &items, &file_title(&f.path)) {
+            match embed_items(embedder, &items, &file_title(&f.path), paused) {
                 Ok(vectors) => {
                     lock(store).finish_vectors(&f.hash, &vectors).map_err(db)?;
                     self.upgrade_strikes.remove(&f.id.0);
                     handled += 1;
                 }
-                Err(EmbedError::ModelsMissing) => {
+                Err(EmbedStop::Paused) => {
+                    return Ok(if handled > 0 {
+                        Pass::Progress(handled)
+                    } else {
+                        Pass::Paused
+                    })
+                }
+                Err(EmbedStop::ModelsMissing) => {
                     return Ok(if handled > 0 {
                         Pass::Progress(handled)
                     } else {
                         Pass::ModelsMissing
                     })
                 }
-                Err(EmbedError::Other(msg)) if is_gpu_busy(&msg) => {
+                Err(EmbedStop::Other(msg)) if is_gpu_busy(&msg) => {
                     return Ok(if handled > 0 {
                         Pass::Progress(handled)
                     } else {
                         Pass::EmbedFailed(msg)
                     });
                 }
-                Err(EmbedError::Other(msg)) => {
+                Err(EmbedStop::Other(msg)) => {
                     let n = self.upgrade_strikes.entry(f.id.0).or_insert(0);
                     *n += 1;
                     if *n >= UPGRADE_STRIKES {
@@ -1228,7 +1334,11 @@ impl Processor {
         &self,
         embedder: &Mutex<Box<dyn Embedder + Send>>,
         jpegs: &[Vec<u8>],
+        paused: &AtomicBool,
     ) -> Result<Vec<Result<Vec<f32>, String>>, Failure> {
+        if paused.load(Ordering::Relaxed) {
+            return Err(Failure::Paused);
+        }
         let mut e = lock(embedder);
         match super::catch_panic(|| e.embed_images(jpegs)) {
             Ok(Ok(v)) if v.len() == jpegs.len() => return Ok(v.into_iter().map(Ok).collect()),
@@ -1252,6 +1362,9 @@ impl Processor {
         let mut out = Vec::with_capacity(jpegs.len());
         let mut last_err = String::new();
         for j in jpegs {
+            if paused.load(Ordering::Relaxed) {
+                return Err(Failure::Paused);
+            }
             match super::catch_panic(|| e.embed_images(std::slice::from_ref(j))) {
                 Ok(Ok(mut v)) if v.len() == 1 => out.push(Ok(v.remove(0))),
                 Ok(Ok(_)) => {
@@ -1298,6 +1411,25 @@ enum Stop {
     Fail(String),
     /// pdfium is not usable right now; the file stays queued.
     Defer,
+    /// Indexing was paused mid-document; the file stays queued.
+    Paused,
+}
+
+/// Why one file's items could not be embedded.
+enum EmbedStop {
+    /// Paused between batches; nothing was stored and the file stays queued.
+    Paused,
+    ModelsMissing,
+    Other(String),
+}
+
+impl From<EmbedError> for EmbedStop {
+    fn from(e: EmbedError) -> Self {
+        match e {
+            EmbedError::ModelsMissing => EmbedStop::ModelsMissing,
+            EmbedError::Other(m) => EmbedStop::Other(m),
+        }
+    }
 }
 
 fn page_image_locator(page: u32) -> String {
@@ -1420,7 +1552,11 @@ fn embed_items(
     embedder: &Mutex<Box<dyn Embedder + Send>>,
     items: &[Item],
     title: &str,
-) -> Result<Vec<ChunkVec>, EmbedError> {
+    paused: &AtomicBool,
+) -> Result<Vec<ChunkVec>, EmbedStop> {
+    if paused.load(Ordering::Relaxed) {
+        return Err(EmbedStop::Paused);
+    }
     let mut out: Vec<ChunkVec> = Vec::with_capacity(items.len());
     let texts: Vec<(&u32, &String, &String)> = items
         .iter()
@@ -1446,10 +1582,13 @@ fn embed_items(
         .collect();
     let mut e = lock(embedder);
     for group in texts.chunks(TEXT_EMBED_BATCH) {
+        if paused.load(Ordering::Relaxed) {
+            return Err(EmbedStop::Paused);
+        }
         let docs: Vec<(&str, &str)> = group.iter().map(|g| (title, g.1.as_str())).collect();
-        let v = e.embed_documents(&docs)?;
+        let v = e.embed_documents(&docs).map_err(EmbedStop::from)?;
         if v.len() != group.len() {
-            return Err(EmbedError::Other("wrong vector count".into()));
+            return Err(EmbedStop::Other("wrong vector count".into()));
         }
         for (g, vec) in group.iter().zip(v) {
             out.push(ChunkVec {
@@ -1462,6 +1601,9 @@ fn embed_items(
     }
     let mut failed = 0usize;
     for group in images.chunks(IMAGE_EMBED_BATCH) {
+        if paused.load(Ordering::Relaxed) {
+            return Err(EmbedStop::Paused);
+        }
         let jpegs: Vec<Vec<u8>> = group.iter().map(|g| g.1.clone()).collect();
         match e.embed_images(&jpegs) {
             Ok(v) if v.len() == group.len() => {
@@ -1475,11 +1617,14 @@ fn embed_items(
                 }
                 continue;
             }
-            Err(EmbedError::ModelsMissing) => return Err(EmbedError::ModelsMissing),
+            Err(EmbedError::ModelsMissing) => return Err(EmbedStop::ModelsMissing),
             _ => {}
         }
         // one by one: isolate a poison page
         for g in group {
+            if paused.load(Ordering::Relaxed) {
+                return Err(EmbedStop::Paused);
+            }
             match e.embed_images(std::slice::from_ref(g.1)) {
                 Ok(mut v) if v.len() == 1 => out.push(ChunkVec {
                     chunk: *g.0,
@@ -1487,13 +1632,13 @@ fn embed_items(
                     locator: Some(g.2.clone()),
                     vec: v.remove(0),
                 }),
-                Err(EmbedError::ModelsMissing) => return Err(EmbedError::ModelsMissing),
+                Err(EmbedError::ModelsMissing) => return Err(EmbedStop::ModelsMissing),
                 _ => failed += 1,
             }
         }
     }
     if failed > 0 && failed == images.len() && texts.is_empty() {
-        return Err(EmbedError::Other("could not embed any page image".into()));
+        return Err(EmbedStop::Other("could not embed any page image".into()));
     }
     out.sort_by_key(|c| c.chunk);
     Ok(out)
@@ -1549,6 +1694,8 @@ fn prepare_picture(bytes: &[u8], long_side: u32) -> Result<Vec<u8>, Refusal> {
 
 enum Failure {
     ModelsMissing,
+    /// Paused between embedder calls; the files stay queued.
+    Paused,
     /// The whole batch failed (backend down / bad reply).
     Systemic(String),
 }
@@ -1905,12 +2052,134 @@ mod tests {
         fn available(&self) -> bool {
             self.0
         }
-        fn decode_audio(&self, _: &Path) -> Result<media::Pcm, String> {
+        fn decode_audio(&self, _: &Path, _: &AtomicBool) -> Result<media::Pcm, media::MediaError> {
             Ok(media::Pcm::from_bytes(vec![0; 32_000 * 40]))
         }
-        fn shot_frames(&self, _: &Path, _: usize) -> Result<Vec<media::Frame>, String> {
+        fn shot_frames(
+            &self,
+            _: &Path,
+            _: usize,
+            _: &AtomicBool,
+        ) -> Result<Vec<media::Frame>, media::MediaError> {
             Ok(vec![])
         }
+    }
+
+    /// Embedder that flips the pause flag as soon as it has embedded one document batch.
+    struct PauseAfterFirst(Arc<AtomicBool>, Arc<AtomicUsize>);
+    impl Embedder for PauseAfterFirst {
+        fn embed_images(
+            &mut self,
+            j: &[Vec<u8>],
+        ) -> super::super::embedder::Result<Vec<Vec<f32>>> {
+            Ok(j.iter().map(|b| vec_of(b)).collect())
+        }
+        fn embed_documents(
+            &mut self,
+            docs: &[(&str, &str)],
+        ) -> super::super::embedder::Result<Vec<Vec<f32>>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.store(true, Ordering::SeqCst);
+            Ok(docs.iter().map(|(_, d)| vec_of(d.as_bytes())).collect())
+        }
+        fn embed_query(&mut self, _: &str) -> super::super::embedder::Result<Vec<f32>> {
+            Ok(vec_of(b"q"))
+        }
+        fn meta(&self) -> IndexMeta {
+            index_meta("test")
+        }
+    }
+
+    #[test]
+    fn pause_between_embedding_batches_leaves_the_file_queued() {
+        let (store, dir) = setup();
+        // Long enough for several chunks (> TEXT_EMBED_BATCH chunks, so > 1 embedder request).
+        let long: String = (0..300)
+            .map(|i| {
+                format!("Paragraph {i} talks about planning and shipping the release notes in detail.\n\n")
+            })
+            .collect();
+        add_kind(&store, dir.path(), "big.md", long.as_bytes(), 1, "doc");
+        let paused = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let e: Mutex<Box<dyn Embedder + Send>> = Mutex::new(Box::new(PauseAfterFirst(
+            paused.clone(),
+            calls.clone(),
+        )));
+        let mut p = Processor::default();
+        assert_eq!(
+            p.run_pass(&store, &e, &paused).unwrap(),
+            Pass::Paused,
+            "paused mid-file returns Paused"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "second batch never embedded");
+        let s = store.lock().unwrap().stats().unwrap();
+        assert_eq!(
+            (s.done, s.pending, s.vectors),
+            (0, 1, 0),
+            "nothing stored, file stays queued"
+        );
+
+        // Resuming completes the file.
+        paused.store(false, Ordering::SeqCst);
+        let ok: Mutex<Box<dyn Embedder + Send>> = Mutex::new(Box::new(DocEmbedder));
+        assert_eq!(
+            p.run_pass(&store, &ok, &paused).unwrap(),
+            Pass::Progress(1)
+        );
+        assert_eq!(store.lock().unwrap().stats().unwrap().done, 1);
+    }
+
+    #[test]
+    fn pause_between_files_stops_the_text_batch() {
+        let (store, dir) = setup();
+        add_kind(
+            &store,
+            dir.path(),
+            "a.md",
+            b"# First\nship the release notes today\n",
+            1,
+            "doc",
+        );
+        add_kind(
+            &store,
+            dir.path(),
+            "b.md",
+            b"# Second\nplan the next release carefully\n",
+            2,
+            "doc",
+        );
+        let paused = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let e: Mutex<Box<dyn Embedder + Send>> = Mutex::new(Box::new(PauseAfterFirst(
+            paused.clone(),
+            calls.clone(),
+        )));
+        let mut p = Processor::default();
+        assert_eq!(
+            p.run_pass(&store, &e, &paused).unwrap(),
+            Pass::Progress(1),
+            "first file done, second left for after resume"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let s = store.lock().unwrap().stats().unwrap();
+        assert_eq!((s.done, s.pending), (1, 1));
+    }
+
+    #[test]
+    fn extract_pdf_returns_paused_before_touching_pdfium() {
+        let (store, _dir) = setup();
+        let mut p = Processor::default();
+        let r = p.extract_pdf(
+            &store,
+            b"%PDF-1.4",
+            1,
+            1,
+            0,
+            8,
+            &AtomicBool::new(true),
+        );
+        assert!(matches!(r, Err(Stop::Paused)));
     }
 
     struct AudioOk;

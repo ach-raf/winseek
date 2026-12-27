@@ -20,6 +20,14 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
+
+use winseek_llama::job::output_with_timeout;
+
+/// `git ls-files` on a huge repository can take a moment; a wedged git fails the probe.
+const GIT_LIST_TIMEOUT: Duration = Duration::from_secs(30);
+/// `git check-ignore` is a quick lookup; do not let it stall the walk.
+const GIT_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The files git keeps in the repository rooted at some directory, ready for membership tests.
 /// Paths are lower-cased (Windows file names compare case-insensitively) and use `/`
@@ -48,17 +56,40 @@ impl RepoFiles {
     }
 }
 
-/// Run the neutralised read-only git. `None` when git is missing, not a repository there, or
-/// it failed — the caller falls back to the `.gitignore` chain.
-fn git_output(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL"])
+/// The neutralised read-only git command: overrides the config knobs that could run programs
+/// (`core.fsmonitor`, `core.hooksPath`), keeps locks optional, and never opens a console window.
+fn git_command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL"])
         .arg("-C")
         .arg(dir)
         .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// Run the neutralised read-only git. `None` when git is missing, not a repository there, or
+/// it failed - the caller falls back to the `.gitignore` chain. Timed and job-assigned so a
+/// wedged or orphaned git cannot block or outlive the worker.
+fn git_output(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut cmd = git_command(dir, args);
+    let out = match output_with_timeout(&mut cmd, GIT_LIST_TIMEOUT) {
+        Ok(o) => o,
+        Err(e) => {
+            if e.contains("timed out") {
+                eprintln!(
+                    "winseek: git {} timed out: {e}",
+                    args.first().copied().unwrap_or("?")
+                );
+            }
+            return None;
+        }
+    };
     out.status.success().then_some(out.stdout)
 }
 
@@ -93,14 +124,16 @@ pub fn list_repo(dir: &Path) -> Option<RepoFiles> {
 /// and submodules all resolve the way git sees them.
 pub fn check_ignored(path: &str) -> Option<bool> {
     let dir = Path::new(path).parent()?;
-    let out = Command::new("git")
-        .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL"])
-        .arg("-C")
-        .arg(dir)
-        .args(["check-ignore", "-q", "--", path])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
+    let mut cmd = git_command(dir, &["check-ignore", "-q", "--", path]);
+    let out = match output_with_timeout(&mut cmd, GIT_CHECK_TIMEOUT) {
+        Ok(o) => o,
+        Err(e) => {
+            if e.contains("timed out") {
+                eprintln!("winseek: git check-ignore timed out: {e}");
+            }
+            return None;
+        }
+    };
     match out.status.code() {
         Some(0) => Some(true),
         Some(1) => Some(false),

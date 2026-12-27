@@ -36,6 +36,9 @@ pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 pub const SCANNED_MIN_CHARS: usize = 20;
 /// Long side of a rendered scanned page (OCR + image embedding input).
 pub const RENDER_LONG_SIDE: u32 = 1024;
+/// Most characters kept from one page's text layer: a pathological page can carry megabytes of
+/// glyphs, and the chunker never uses more than [`MAX_PAGE_TEXT_CHARS`] (~130 chunks) of them.
+pub const MAX_PAGE_TEXT_CHARS: usize = 200 * 1024;
 const JPEG_QUALITY: u8 = 88;
 /// Dev override: path to `pdfium.dll`.
 pub const ENV_PDFIUM: &str = "WINSEEK_PDFIUM";
@@ -206,6 +209,25 @@ pub fn read_pdf_range(
     from: u32,
     to: u32,
 ) -> Result<PdfRead, PdfError> {
+    read_pdf_range_capped(
+        pdfium,
+        bytes,
+        render_scanned,
+        from,
+        to,
+        MAX_PAGE_TEXT_CHARS,
+    )
+}
+
+/// [`read_pdf_range`] with an explicit per-page character cap (tests lower it).
+fn read_pdf_range_capped(
+    pdfium: &Pdfium,
+    bytes: &[u8],
+    render_scanned: bool,
+    from: u32,
+    to: u32,
+    max_page_chars: usize,
+) -> Result<PdfRead, PdfError> {
     let _g = doc_lock();
     let doc = pdfium
         .load_pdf_from_byte_slice(bytes, None)
@@ -219,7 +241,7 @@ pub fn read_pdf_range(
         };
         let text = page
             .text()
-            .map(|t| t.all())
+            .map(|t| page_text(&t, max_page_chars))
             .unwrap_or_default()
             .replace("\r\n", "\n")
             .replace('\r', "\n");
@@ -240,6 +262,24 @@ pub fn read_pdf_range(
         total_pages: total as u32,
         pages: out,
     })
+}
+
+/// Text layer of one page, at most `max` characters. Normal pages use the bulk extraction; an
+/// oversized page is read character by character up to the cap so the whole page is never
+/// materialised as one string (and `String::replace` afterwards only copies the capped text).
+fn page_text(text: &PdfPageText<'_>, max: usize) -> String {
+    let len = text.len();
+    if len <= 0 {
+        return String::new();
+    }
+    if len as usize <= max {
+        return text.all();
+    }
+    text.chars()
+        .iter()
+        .take(max)
+        .filter_map(|c| c.unicode_char())
+        .collect()
 }
 
 /// Render the given 1-based `pages` of a document to JPEGs (used when image vectors of a text-only
@@ -520,6 +560,20 @@ mod tests {
         let pages = render_pages(p, &bytes, &[2, 9, 0]).unwrap();
         assert_eq!(pages.len(), 1);
         assert_eq!(pages[0].0, 2);
+    }
+
+    #[test]
+    fn page_text_is_capped_per_page() {
+        let Some(p) = pdfium() else { return };
+        let line = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+        let bytes = make_pdf(p, &[Some(line)]);
+        let capped = read_pdf_range_capped(p, &bytes, false, 1, 1, 24).unwrap();
+        let t = &capped.pages[0].text;
+        assert_eq!(t.chars().count(), 24, "capped at the limit: {t:?}");
+        assert_eq!(t, &line[..24], "keeps the start of the page text");
+        // The normal call keeps a normal short page whole.
+        let full = read_pdf_range(p, &bytes, false, 1, 1).unwrap();
+        assert!(full.pages[0].text.contains("lambda"), "{:?}", full.pages[0].text);
     }
 
     #[test]

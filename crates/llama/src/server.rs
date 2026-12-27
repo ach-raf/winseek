@@ -275,97 +275,6 @@ fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     std::fs::File::open("/dev/urandom")?.read_exact(buf)
 }
 
-#[cfg(windows)]
-mod job {
-    use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
-    use std::sync::OnceLock;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct BasicLimit {
-        per_process_user_time: i64,
-        per_job_user_time: i64,
-        limit_flags: u32,
-        min_ws: usize,
-        max_ws: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct IoCounters([u64; 6]);
-    #[repr(C)]
-    #[derive(Default)]
-    struct ExtLimit {
-        basic: BasicLimit,
-        io: IoCounters,
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process: usize,
-        peak_job: usize,
-    }
-
-    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attrs: *mut c_void, name: *const u16) -> *mut c_void;
-        fn SetInformationJobObject(
-            job: *mut c_void,
-            class: i32,
-            info: *mut c_void,
-            len: u32,
-        ) -> i32;
-        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
-    }
-
-    /// One process-wide job; its handle is never closed, so when the app exits
-    /// (or crashes) the OS closes it and kills every assigned child.
-    fn global_job() -> Option<usize> {
-        static JOB: OnceLock<Option<usize>> = OnceLock::new();
-        *JOB.get_or_init(|| {
-            // SAFETY: plain Win32 calls with valid arguments.
-            unsafe {
-                let h = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
-                if h.is_null() {
-                    return None;
-                }
-                let mut info = ExtLimit::default();
-                info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                let ok = SetInformationJobObject(
-                    h,
-                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-                    &mut info as *mut _ as *mut c_void,
-                    std::mem::size_of::<ExtLimit>() as u32,
-                );
-                if ok == 0 {
-                    return None;
-                }
-                Some(h as usize)
-            }
-        })
-    }
-
-    /// Returns false if the job could not be set up / assigned.
-    pub fn assign(child: &Child) -> bool {
-        let Some(j) = global_job() else { return false };
-        // SAFETY: both handles valid; child handle owned by `Child`.
-        unsafe { AssignProcessToJobObject(j as *mut c_void, child.as_raw_handle()) != 0 }
-    }
-}
-
-#[cfg(not(windows))]
-mod job {
-    pub fn assign(_: &std::process::Child) -> bool {
-        false
-    }
-}
-
 /// Poll `GET {base}/health` until 200, `alive()` turns false, or the timeout passes.
 pub fn wait_healthy(
     base_url: &str,
@@ -462,7 +371,7 @@ impl LlamaServer {
             port,
             api_key,
         };
-        if !job::assign(&srv.child) {
+        if !crate::job::assign(&srv.child) {
             // Non-fatal (e.g. already inside a restrictive job); Drop still kills.
         }
         let base = srv.base_url();
@@ -875,7 +784,7 @@ mod tests {
             .spawn()
             .unwrap();
         // May be false only if the test runner itself sits in a non-breakaway job on old Windows.
-        let assigned = job::assign(&c);
+        let assigned = crate::job::assign(&c);
         c.kill().unwrap();
         c.wait().unwrap();
         assert!(assigned, "AssignProcessToJobObject failed");
