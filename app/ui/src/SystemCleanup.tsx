@@ -4,7 +4,7 @@ import type { Backend, CleanupCommand, CleanupPreview, CleanupPreviewEntry, Clea
 import { errText, formatSize } from "./format";
 import { qk } from "./qk";
 import { ICheck, IChevL, ICopy, IRefresh } from "./icons";
-import { actionLabel, deleteConfirmLabel, groupRules, resultLine, selectionTotals, TIER_META, TIER_ORDER, visibleRules } from "./cleanupLogic";
+import { actionLabel, cleanupTotals, deleteConfirmLabel, groupRows, progressRows, resultLine, selectionTotals, TIER_META, TIER_ORDER, type CleanupRowState } from "./cleanupLogic";
 
 const num = (n: number) => n.toLocaleString("en-US");
 const cmdKey = (c: CleanupCommand) => c.label + "\u0000" + c.text;
@@ -36,11 +36,51 @@ export function SystemCleanup({ backend, lead, active, onError }: {
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const scanQ = useQuery({ queryKey: qk.cleanupScan, queryFn: () => backend.cleanupScan() });
-  const rules = scanQ.isError ? null : scanQ.data?.rules ?? null;
-  const shown = useMemo(() => (rules ? visibleRules(rules) : []), [rules]);
-  const groups = useMemo(() => groupRules(shown), [shown]);
+  // Progressive scan: the catalog (metadata) renders at once, then each cache rule is measured
+  // by its own query so rows fill in as folders finish — no waiting for the slowest cache.
+  const catalogQ = useQuery({ queryKey: qk.cleanupCatalog, queryFn: () => backend.cleanupCatalog() });
+  const catalog = catalogQ.isError ? null : catalogQ.data ?? null;
+  const cacheRules = useMemo(() => (catalog ?? []).filter((r) => r.kind === "cache"), [catalog]);
+  const measureQs = useQueries({
+    queries: cacheRules.map((r) => ({
+      queryKey: qk.cleanupRule(r.id),
+      queryFn: () => backend.cleanupScanRule(r.id),
+    })),
+  });
+  const measured = useMemo(() => {
+    const m = new Map<string, CleanupRule>();
+    cacheRules.forEach((r, i) => {
+      const q = measureQs[i];
+      if (q?.data && !q.isError) m.set(r.id, q.data);
+    });
+    return m;
+  }, [cacheRules, measureQs]);
+  const failed = useMemo(() => {
+    const m = new Map<string, string>();
+    cacheRules.forEach((r, i) => {
+      const q = measureQs[i];
+      if (q?.isError) m.set(r.id, errText(q.error));
+    });
+    return m;
+  }, [cacheRules, measureQs]);
+  const failedIds = useMemo(() => new Set(failed.keys()), [failed]);
+  const fetchingIds = useMemo(() => {
+    const s = new Set<string>();
+    cacheRules.forEach((r, i) => {
+      if (measureQs[i]?.isFetching) s.add(r.id);
+    });
+    return s;
+  }, [cacheRules, measureQs]);
+  const rows = useMemo(() => (catalog ? progressRows(catalog, measured, failedIds) : []), [catalog, measured, failedIds]);
+  const rules = useMemo(() => (catalog ? catalog.map((r) => measured.get(r.id) ?? r) : null), [catalog, measured]);
+  const shown = useMemo(() => rows.map((row) => row.rule), [rows]);
+  const groups = useMemo(() => groupRows(rows), [rows]);
   const totals = useMemo(() => selectionTotals(shown, picked), [shown, picked]);
+  const sizeTotals = useMemo(() => cleanupTotals(catalog ?? [], measured), [catalog, measured]);
+  const cacheTotal = cacheRules.length;
+  const resolvedCaches = measured.size + failedIds.size;
+  const pendingCaches = Math.max(0, cacheTotal - resolvedCaches);
+  const scanning = catalogQ.isFetching || measureQs.some((q) => q.isFetching);
 
   const detailRule = openRuleId && rules ? rules.find((r) => r.id === openRuleId) ?? null : null;
   const previewQ = useQuery({
@@ -279,7 +319,7 @@ export function SystemCleanup({ backend, lead, active, onError }: {
           <span className="sp" />
           <button className="btn secondary" onClick={() => setView("home")}>Cancel</button>
           {isCache ? (
-            <button className="btn danger" disabled={!detailPreview || previewQ.isError} onClick={() => startDelete([r.id])}>
+            <button className="btn danger" disabled={!detailPreview || previewQ.isError || detailPreview.total === 0} onClick={() => startDelete([r.id])}>
               {actionLabel(r)}{detailPreview ? ` · ${formatSize(detailPreview.total)}` : ""}
             </button>
           ) : (
@@ -435,36 +475,42 @@ export function SystemCleanup({ backend, lead, active, onError }: {
   }
 
   // ---- home: summary, review list or command guide ----------------------------------------------
-  const total = (scanQ.data?.total_safe ?? 0) + (scanQ.data?.total_rebuildable ?? 0);
+  const total = sizeTotals.safe + sizeTotals.rebuildable;
+  const fig = (n: number) => (measured.size === 0 && pendingCaches > 0 ? "…" : formatSize(n));
   return (
     <div className="cl">
       <div className="cl-modes">
         {lead}
         {modeTabs}
         <span className="sp" />
-        <button className="btn sm su-ref" onClick={() => void qc.invalidateQueries({ queryKey: ["cleanup"] })} title="Measure again" disabled={scanQ.isFetching}>
-          <IRefresh size={14} />{scanQ.isFetching ? "Scanning…" : "Rescan"}
+        {!catalogQ.isLoading && pendingCaches > 0 && (
+          <span className="sc-progress" role="status" aria-live="polite">
+            <span className="spin" aria-hidden="true" />Measuring caches… {resolvedCaches} of {cacheTotal}
+          </span>
+        )}
+        <button className="btn sm su-ref" onClick={() => void qc.invalidateQueries({ queryKey: ["cleanup"] })} title="Measure again" disabled={scanning}>
+          <IRefresh size={14} />{scanning ? "Scanning…" : "Rescan"}
         </button>
       </div>
 
-      {scanQ.isLoading && (
-        <div className="lg-empty"><span className="spin" aria-label="Scanning caches" /><strong>Measuring caches and leftovers…</strong><span>Read-only: nothing is deleted while scanning.</span></div>
+      {catalogQ.isLoading && (
+        <div className="lg-empty"><span className="spin" aria-label="Loading cleanup categories" /><strong>Loading cleanup categories…</strong><span>Sizes fill in as each folder is measured — nothing is deleted while scanning.</span></div>
       )}
 
-      {scanQ.isError && (
+      {catalogQ.isError && (
         <div className="lg-empty">
           <strong>Could not scan the caches</strong>
-          <span>{errText(scanQ.error)}</span>
-          <button className="btn sm" onClick={() => void scanQ.refetch()}>Try again</button>
+          <span>{errText(catalogQ.error)}</span>
+          <button className="btn sm" onClick={() => void catalogQ.refetch()}>Try again</button>
         </div>
       )}
 
-      {rules && (
+      {catalog && rules && (
         <div className="sc-page">
           <div className="sc-top card">
-            <div className="sc-figure hl"><small>Can be freed from caches &amp; leftovers</small><b>{formatSize(total)}</b></div>
-            <div className="sc-figure"><small>Safe caches</small><b>{formatSize(scanQ.data?.total_safe ?? 0)}</b></div>
-            <div className="sc-figure"><small>Re-downloadable</small><b>{formatSize(scanQ.data?.total_rebuildable ?? 0)}</b></div>
+            <div className="sc-figure hl"><small>Can be freed from caches &amp; leftovers</small><b>{fig(total)}</b></div>
+            <div className="sc-figure"><small>Safe caches</small><b>{fig(sizeTotals.safe)}</b></div>
+            <div className="sc-figure"><small>Re-downloadable</small><b>{fig(sizeTotals.rebuildable)}</b></div>
             <p className="sc-top-note">
               Winseek only touches the folders listed under each category. <b>Your own files</b> (Documents, Desktop, Pictures, Downloads) are never deleted here.
               {mode === "clean" ? " Nothing is deleted until you review and confirm — and deletion is permanent (not the Recycle Bin)." : " Winseek does not run anything in this view: copy a command and run it yourself."}
@@ -480,8 +526,17 @@ export function SystemCleanup({ backend, lead, active, onError }: {
                 return (
                   <section key={tier} className="sc-sec">
                     <div className="sc-sec-h"><h4>{TIER_META[tier].title}</h4><span>{TIER_META[tier].hint}</span></div>
-                    {list.map((r) => (
-                      <GuideCard key={r.id} rule={r} copiedKey={copiedKey} onCopy={copy} onOpen={() => openDetail(r.id)} />
+                    {list.map((row) => (
+                      <GuideCard
+                        key={row.rule.id}
+                        rule={row.rule}
+                        state={row.state}
+                        fetching={fetchingIds.has(row.rule.id)}
+                        errorText={failed.get(row.rule.id)}
+                        copiedKey={copiedKey}
+                        onCopy={copy}
+                        onOpen={() => openDetail(row.rule.id)}
+                      />
                     ))}
                   </section>
                 );
@@ -495,14 +550,17 @@ export function SystemCleanup({ backend, lead, active, onError }: {
                   <section key={tier} className="sc-sec">
                     <div className="sc-sec-h"><h4>{TIER_META[tier].title}</h4><span>{TIER_META[tier].hint}</span></div>
                     <div className="sc-list">
-                      {list.map((r) => (
+                      {list.map((row) => (
                         <RuleRow
-                          key={r.id}
-                          rule={r}
-                          on={r.kind === "cache" && picked.has(r.id)}
-                          selected={r.kind === "cache" ? picked.has(r.id) : false}
-                          onToggle={() => toggle(r.id)}
-                          onOpen={() => openDetail(r.id)}
+                          key={row.rule.id}
+                          rule={row.rule}
+                          state={row.state}
+                          fetching={fetchingIds.has(row.rule.id)}
+                          errorText={failed.get(row.rule.id)}
+                          on={row.rule.kind === "cache" && picked.has(row.rule.id)}
+                          selected={row.rule.kind === "cache" && picked.has(row.rule.id)}
+                          onToggle={() => toggle(row.rule.id)}
+                          onOpen={() => openDetail(row.rule.id)}
                         />
                       ))}
                     </div>
@@ -532,16 +590,21 @@ function tierOrder(tier: CleanupTier) {
   return TIER_ORDER.indexOf(tier);
 }
 
-function RuleRow({ rule, on, selected, onToggle, onOpen }: {
+function RuleRow({ rule, state, fetching, errorText, on, selected, onToggle, onOpen }: {
   rule: CleanupRule;
+  state: CleanupRowState;
+  fetching: boolean;
+  errorText?: string;
   on: boolean;
   selected: boolean;
   onToggle: () => void;
   onOpen: () => void;
 }) {
   const isCache = rule.kind === "cache";
+  const pending = isCache && state === "pending";
+  const failed = isCache && state === "failed";
   return (
-    <div className={"sc-row" + (selected ? " on" : "")}>
+    <div className={"sc-row" + (selected ? " on" : "") + (pending ? " pending" : "") + (failed ? " failed" : "")}>
       {isCache ? (
         <button
           type="button"
@@ -549,6 +612,8 @@ function RuleRow({ rule, on, selected, onToggle, onOpen }: {
           role="checkbox"
           aria-checked={on}
           aria-label={`Select ${rule.title}`}
+          disabled={state !== "ready"}
+          title={pending ? "Still measuring this folder" : failed ? "Could not measure this folder" : undefined}
           onClick={onToggle}
         ><ICheck size={12} /></button>
       ) : (
@@ -563,8 +628,27 @@ function RuleRow({ rule, on, selected, onToggle, onOpen }: {
         <div className="sc-row-impact">{rule.impact}</div>
       </div>
       <div className="sc-size">
-        <b>{isCache ? (rule.size > 0 ? formatSize(rule.size) : "0 B") : "Windows tool"}</b>
-        <small>{isCache && rule.count > 0 ? `${num(rule.count)} files` : isCache ? "" : "admin"}</small>
+        {isCache ? pending ? (
+          <>
+            <b className="sc-measuring"><span className="spin" aria-hidden="true" />Measuring…</b>
+            <small>reading folder</small>
+          </>
+        ) : failed ? (
+          <>
+            <b title={errorText}>—</b>
+            <small className="sc-fail" title={errorText}>Couldn't measure</small>
+          </>
+        ) : (
+          <>
+            <b>{formatSize(rule.size)}{fetching && <span className="spin sc-refreshing" aria-label="Updating" />}</b>
+            <small>{rule.count > 0 ? `${num(rule.count)} files` : ""}</small>
+          </>
+        ) : (
+          <>
+            <b>Windows tool</b>
+            <small>admin</small>
+          </>
+        )}
       </div>
       <button className="btn sm" onClick={onOpen}>{isCache ? "Details" : "Review"}</button>
     </div>
@@ -615,13 +699,18 @@ function CommandsBlock({ commands, copiedKey, onCopy, onDocs }: {
   );
 }
 
-function GuideCard({ rule, copiedKey, onCopy, onOpen }: {
+function GuideCard({ rule, state, fetching, errorText, copiedKey, onCopy, onOpen }: {
   rule: CleanupRule;
+  state: CleanupRowState;
+  fetching: boolean;
+  errorText?: string;
   copiedKey: string | null;
   onCopy: (text: string) => void;
   onOpen: () => void;
 }) {
   const isCache = rule.kind === "cache";
+  const pending = isCache && state === "pending";
+  const failed = isCache && state === "failed";
   return (
     <article className="card sc-guide-card" data-tier={tierOrder(rule.tier)}>
       <div className="sc-guide-head">
@@ -632,8 +721,13 @@ function GuideCard({ rule, copiedKey, onCopy, onOpen }: {
           <div className="sc-row-impact">{rule.impact}</div>
         </div>
         <div className="sc-guide-right">
-          <b>{isCache ? formatSize(rule.size) : "Windows tool"}</b>
-          {isCache && rule.count > 0 && <small>{num(rule.count)} files</small>}
+          {!isCache ? <b>Windows tool</b> : pending ? (
+            <b className="sc-measuring"><span className="spin" aria-hidden="true" />Measuring…</b>
+          ) : failed ? (
+            <><b title={errorText}>—</b><small className="sc-fail" title={errorText}>Couldn't measure</small></>
+          ) : (
+            <><b>{formatSize(rule.size)}{fetching && <span className="spin sc-refreshing" aria-label="Updating" />}</b>{rule.count > 0 && <small>{num(rule.count)} files</small>}</>
+          )}
           <button className="btn sm" onClick={onOpen}>Details</button>
         </div>
       </div>

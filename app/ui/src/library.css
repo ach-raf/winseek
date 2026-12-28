@@ -530,6 +530,13 @@ button.su-car:hover { background: var(--bg3); color: var(--fg); }
 .sc-size { text-align: right; display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
 .sc-size b { font-size: 0.875rem; font-weight: 700; }
 .sc-size small { font-size: 0.71875rem; color: var(--fg3); }
+.sc-row.pending .sc-row-main { opacity: .6; }
+.sc-row .ck:disabled { opacity: .45; cursor: default; }
+.sc-progress { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78125rem; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.sc-progress .spin, .sc-measuring .spin { width: 11px; height: 11px; border-width: 1.5px; }
+.sc-size b.sc-measuring, .sc-guide-right b.sc-measuring { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; color: var(--fg3); font-size: 0.78125rem; font-weight: 500; }
+.sc-refreshing { width: 10px; height: 10px; border-width: 1.5px; margin-left: 6px; vertical-align: -1px; }
+.sc-fail { color: var(--danger); }
 .sc-pill { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 0.6875rem; font-weight: 600; white-space: nowrap; }
 .sc-pill.safe { color: var(--ok); background: color-mix(in oklab, var(--ok) 14%, transparent); }
 .sc-pill.rebuildable { color: var(--acc); background: color-mix(in oklab, var(--acc) 14%, transparent); }
