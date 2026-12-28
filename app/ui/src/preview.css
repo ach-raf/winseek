@@ -220,6 +220,59 @@
 .pv-bigicon .ficon svg { width: 52px; height: 52px; }
 .pv-note { font-size: 0.78125rem; color: var(--warn); max-width: 28ch; }
 
+/* ---- folder preview: the Clean up Disk space tree inside the preview stage ---- */
+.pv-folder {
+  position: absolute; inset: 0; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  background: var(--bg); border-radius: 12px; overflow: hidden;
+  container-name: fpv; container-type: inline-size;
+}
+.pv-fh { flex: none; display: flex; align-items: center; gap: 4px; min-width: 0; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.pv-folder .btn.pv-btn { height: 26px; padding: 0 8px; font-size: 0.75rem; border-radius: 7px; }
+.pv-folder .pv-up { gap: 4px; padding-left: 6px; flex: none; }
+.pv-folder .pv-up:disabled { opacity: .38; }
+.pv-fref { width: 26px; padding: 0 !important; display: grid; place-items: center; flex: none; }
+.pv-crumb { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 1px; overflow: hidden; white-space: nowrap; font-size: 0.78125rem; color: var(--fg3); }
+.pv-crumb-i { display: inline-flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.pv-crumb-i:not(.last) { flex-shrink: 3; }
+.pv-crumb-i.last { flex-shrink: 1; }
+.pv-crumb-i > i { display: inline-grid; place-items: center; flex: none; color: var(--fg3); transform: scaleX(-1); margin: 0 1px; }
+.pv-crumb-i button {
+  display: block; min-width: 0; max-width: 100%; border: 0; background: transparent; padding: 2px 6px; border-radius: 6px;
+  color: var(--fg2); font: inherit; font-weight: 500; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pv-crumb-i:not(.last) button:hover { background: var(--bg2); color: var(--fg); }
+.pv-crumb-i.last button, .pv-crumb-i button:disabled { color: var(--fg); font-weight: 700; cursor: default; opacity: 1; }
+.pv-fstale { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 0.6875rem; color: var(--fg3); white-space: nowrap; }
+.pv-fstale .spin { width: 10px; height: 10px; border-width: 1.5px; }
+.pv-fsum { flex: none; display: flex; align-items: baseline; gap: 6px; padding: 6px 10px 3px; min-width: 0; font-size: 0.75rem; color: var(--fg3); white-space: nowrap; overflow: hidden; }
+.pv-fsum b { flex: none; color: var(--fg); font-weight: 700; font-size: 0.8125rem; font-variant-numeric: tabular-nums; }
+.pv-fsum span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pv-folder .su-tree { flex: 1 1 0; min-height: 0; padding: 2px 4px 8px; }
+.pv-folder .su-tree:focus { outline: none; }
+.pv-folder .su-tree:focus-visible, .pv-folder .pv-fempty:focus-visible { outline: 2px solid color-mix(in oklab, var(--acc) 55%, transparent); outline-offset: -2px; border-radius: 8px; }
+.pv-fstate { flex: 1 1 0; min-height: 90px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; font-size: 0.8125rem; color: var(--fg3); }
+.pv-fstate b { color: var(--fg); font-weight: 600; }
+.pv-fstate > .spin { width: 20px; height: 20px; }
+.pv-ferr { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: color-mix(in oklab, var(--danger) 12%, var(--bg)); font-size: 0.75rem; color: var(--fg); }
+.pv-ferr span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pv-ferr .gd-link { flex: none; border: 0; background: none; cursor: pointer; font: inherit; }
+.pv-fsel {
+  flex: none; display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 6px 8px; border-top: 1px solid var(--line); background: var(--bg2);
+}
+.pv-fsel-info { flex: 1 1 70px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pv-fsel-info b { font-size: 0.75rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-fsel-info small { font-size: 0.6875rem; color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.pv-fsel-btns { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 3px; max-width: 72%; }
+.pv-fsel .btn.pv-btn { height: 25px; padding: 0 7px; font-size: 0.71875rem; }
+@container fpv (max-width: 345px) {
+  .pv-folder .su-tp { display: none; }
+  .pv-folder .su-ts { width: 58px; font-size: 0.75rem; }
+  .pv-folder .su-tr { gap: 6px; padding-right: 10px; }
+  .pv-fsum { padding-left: 8px; padding-right: 8px; }
+  .pv-fsel-info { flex-basis: 56px; }
+}
+
 /* on-demand parser */
 .pv-parse { flex: none; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .pv-parse-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

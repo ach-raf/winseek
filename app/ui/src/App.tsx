@@ -1650,7 +1650,7 @@ export default function App({ backend }: { backend: Backend }) {
           else if (armed) setArmed(null);
           else if (delArm) disarmDel();
           else if (launchMenu) setLaunchMenu(null);
-          else if (pvOpen) { setQuickLook(false); navigated.current = false; }
+          else if (pvOpen) { setQuickLook(false); navigated.current = false; refocus(); }
           else if (expand && !setupOpenRef.current) setExpand(null);
           else if (setupOpenRef.current) { setSetupOpen(false); setSettingsOpen(false); refocus(); } else void backend.dismiss();
           break;
@@ -2395,7 +2395,9 @@ export default function App({ backend }: { backend: Backend }) {
           {/* full window: the preview is always there; compact: only as Quick Look (Space) */}
           {(full || quickLook) && (pvPane ? (
             <Preview backend={backend} hit={pv!.hit} query={parsed.text} snippet={pv!.snippet} page={pv!.page} start={pv!.at ?? undefined} boxes={pv!.boxes} matchPct={pv!.pct} apiRef={previewApi}
-                     onOpen={() => void act("open", pv!.hit)} onReveal={() => void act("reveal", pv!.hit)} onCopyPath={() => void act("copy", pv!.hit)} />
+                     onOpen={() => void act("open", pv!.hit)} onReveal={() => void act("reveal", pv!.hit)} onCopyPath={() => void act("copy", pv!.hit)}
+                     onOpenItem={(h) => void act("open", h)} onRevealItem={(h) => void act("reveal", h)}
+                     onCopyItem={(h) => void act("copy", h)} onMenuItem={(h, x, y) => void openSemMenu(h.path, x, y)} />
           ) : (
             <aside className="pv-none">
               {ovItem?.def

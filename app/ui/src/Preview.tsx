@@ -15,6 +15,7 @@ import { boxesForView, boxRect, clampPage, clampView, codeLanguage, crumbParts, 
 import { combos, hint } from "./keymap";
 import { tooltip } from "./Shortcuts";
 import { MediaPlayer } from "./MediaPlayer";
+import { FolderPreview } from "./FolderPreview";
 
 
 /** What the popup's global key handler may drive while the preview is open (PRD B6). */
@@ -51,6 +52,12 @@ export interface PreviewProps {
   onOpen: () => void;
   onReveal: () => void;
   onCopyPath: () => void;
+  /** Nested folder-preview item actions (open, reveal, copy path, context menu). Optional so
+   *  Gallery's Quick Look keeps using <Preview> unchanged. */
+  onOpenItem?: (hit: Hit) => void;
+  onRevealItem?: (hit: Hit) => void;
+  onCopyItem?: (hit: Hit) => void;
+  onMenuItem?: (hit: Hit, x: number, y: number) => void;
   /** The popup registers keys into this ref while the preview is open. */
   apiRef?: { current: PreviewApi | null };
 }
@@ -60,7 +67,7 @@ export interface PreviewProps {
  * dropped and its media elements are unmounted, which aborts their downloads). The previous content stays,
  * dimmed, until the new one arrives so arrowing through results does not flash.
  */
-export function Preview({ backend, hit, query, snippet, start, page, boxes, matchPct, onOpen, onReveal, onCopyPath, apiRef }: PreviewProps) {
+export function Preview({ backend, hit, query, snippet, start, page, boxes, matchPct, onOpen, onReveal, onCopyPath, onOpenItem, onRevealItem, onCopyItem, onMenuItem, apiRef }: PreviewProps) {
   // Children (PDF view, image stage, parse bar) contribute their piece of the keyboard API.
   const apiParts = useRef<Partial<PreviewApi>>({});
   const registerApi = useCallback((patch: Partial<PreviewApi>) => { apiParts.current = { ...apiParts.current, ...patch }; }, []);
@@ -151,7 +158,8 @@ export function Preview({ backend, hit, query, snippet, start, page, boxes, matc
             <div className="pv-msg" role="alert">{err}</div>
           ) : info ? (
             <Body key={info.path + "#" + (info.mtime ?? 0) + "#" + (page ?? 0) + "@" + (start ?? 0)} backend={backend} info={info} query={query} start={start} page={page ?? null}
-                  boxes={boxes ?? null} onPage={setPdfPage} registerApi={registerApi} />
+                  boxes={boxes ?? null} onPage={setPdfPage} registerApi={registerApi}
+                  onOpenItem={onOpenItem} onRevealItem={onRevealItem} onCopyItem={onCopyItem} onMenuItem={onMenuItem} />
           ) : (
             <div className="pv-msg"><span className="spin" aria-label="Loading" /></div>
           )}
@@ -247,11 +255,13 @@ function Meta({ info, folderSize, dim }: { info: PreviewInfo; folderSize?: numbe
   );
 }
 
-function Body({ backend, info, query, start, page, boxes, onPage, registerApi }: {
+function Body({ backend, info, query, start, page, boxes, onPage, registerApi, onOpenItem, onRevealItem, onCopyItem, onMenuItem }: {
   backend: Backend; info: PreviewInfo; query: string; start?: number; page: number | null; boxes: HitBox[] | null; onPage: (n: number) => void;
   registerApi: (patch: Partial<PreviewApi>) => void;
+  onOpenItem?: (hit: Hit) => void; onRevealItem?: (hit: Hit) => void; onCopyItem?: (hit: Hit) => void; onMenuItem?: (hit: Hit, x: number, y: number) => void;
 }) {
   switch (info.kind) {
+    case "folder": return <FolderPreview backend={backend} path={info.path} name={info.name} onOpenItem={onOpenItem} onRevealItem={onRevealItem} onCopyItem={onCopyItem} onMenuItem={onMenuItem} />;
     case "pdf": return <PdfView backend={backend} info={info} query={query} page={page} boxes={boxes} onPage={onPage} registerApi={registerApi} />;
     case "image": return <ImageView info={info} boxes={boxes} registerApi={registerApi} />;
     case "video": case "audio": return <MediaView info={info} start={start} />;
