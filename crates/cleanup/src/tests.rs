@@ -152,6 +152,53 @@ fn scan_measures_cache_sizes_and_counts() {
 }
 
 #[test]
+fn catalog_view_is_metadata_only_and_measure_rule_matches_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = machine(dir.path());
+    write(&m.local("NVIDIA\\DXCache\\a.bin"), &[7u8; 2000]);
+    write(&m.profile(".cache\\lm-studio\\models\\m.bin"), &[1u8; 1000]);
+
+    let full = scan(&m);
+    let catalog = catalog_view(&m);
+    assert_eq!(catalog.len(), full.rules.len());
+    for (meta, scanned) in catalog.iter().zip(&full.rules) {
+        assert_eq!(meta.id, scanned.id);
+        assert_eq!(meta.tier, scanned.tier);
+        assert_eq!(meta.kind, scanned.kind);
+        assert_eq!(meta.title, scanned.title);
+        assert_eq!(meta.summary, scanned.summary);
+        assert_eq!(meta.impact, scanned.impact);
+        assert_eq!(meta.why, scanned.why);
+        assert_eq!(meta.docs, scanned.docs);
+        assert_eq!(meta.roots, scanned.roots);
+        assert_eq!(meta.commands, scanned.commands);
+        assert_eq!(meta.needs_admin, scanned.needs_admin);
+        assert_eq!(meta.action, scanned.action);
+        if meta.kind == RuleKind::Cache {
+            assert_eq!(
+                (meta.size, meta.count),
+                (0, 0),
+                "{} must not be measured in the catalog view",
+                meta.id
+            );
+        }
+        assert_eq!(
+            measure_rule(&meta.id, &m).unwrap(),
+            *scanned,
+            "{} per-rule measurement differs from the full scan",
+            meta.id
+        );
+    }
+    let nv = measure_rule("nvidia-dxcache", &m).unwrap();
+    assert_eq!((nv.size, nv.count, nv.available), (2000, 1, true));
+    let lm = measure_rule("lm-studio", &m).unwrap();
+    assert_eq!((lm.size, lm.count, lm.available), (1000, 1, true));
+    let empty = measure_rule("gradle-caches", &m).unwrap();
+    assert_eq!((empty.size, empty.count, empty.available), (0, 0, false));
+    assert!(measure_rule("no-such-rule", &m).is_err());
+}
+
+#[test]
 fn env_override_redirects_rule_root() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = machine(dir.path());

@@ -8,8 +8,8 @@ use crate::commands::{blocking, space_of};
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use winseek_cleanup::{CleanupPreview, CleanupReport, CleanupRun, Machine};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use winseek_cleanup::{CleanupPreview, CleanupRun, Machine, RuleDto};
 
 const PREVIEW_LIMIT: usize = 250;
 
@@ -66,21 +66,41 @@ fn append_audit(entry: &serde_json::Value) {
     }
 }
 
+/// The cleanup catalog without measuring any folder: the UI renders rows immediately, then
+/// requests each cache rule's size through `cleanup_scan_rule` in parallel so rows fill in as
+/// their folders finish being measured.
 #[tauri::command]
-pub async fn cleanup_scan() -> Result<CleanupReport, String> {
+pub async fn cleanup_catalog() -> Result<Vec<RuleDto>, String> {
     blocking(|| {
+        let started = Instant::now();
         let m = Machine::from_env()?;
-        let report = winseek_cleanup::scan(&m);
-        let available = report.rules.iter().filter(|r| r.available).count();
+        let rules = winseek_cleanup::catalog_view(&m);
         eprintln!(
-            "cleanup: scanned {} rules ({} available) in {} ms — safe {} B, rebuildable {} B",
-            report.rules.len(),
-            available,
-            report.scanned_ms,
-            report.total_safe,
-            report.total_rebuildable
+            "cleanup: catalog {} rules in {} ms",
+            rules.len(),
+            started.elapsed().as_millis()
         );
-        Ok(report)
+        Ok(rules)
+    })
+    .await?
+}
+
+/// Measure one cleanup rule (read-only). Runs on its own blocking worker, so the UI can issue
+/// every rule at once and update each row as soon as its measurement lands.
+#[tauri::command]
+pub async fn cleanup_scan_rule(rule_id: String) -> Result<RuleDto, String> {
+    blocking(move || {
+        let started = Instant::now();
+        let m = Machine::from_env()?;
+        let rule = winseek_cleanup::measure_rule(&rule_id, &m)?;
+        eprintln!(
+            "cleanup: measured {} — {} files, {} B ({} ms)",
+            rule.id,
+            rule.count,
+            rule.size,
+            started.elapsed().as_millis()
+        );
+        Ok(rule)
     })
     .await?
 }

@@ -38,14 +38,14 @@ pub enum RuleKind {
     Dism,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuideCommand {
     pub label: String,
     pub text: String,
 }
 
 /// One cleanup target as shown in the UI. `size` / `count` are measured at scan time.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleDto {
     pub id: String,
     pub title: String,
@@ -340,6 +340,65 @@ pub fn is_safe_root(root: &Path, m: &Machine) -> bool {
         .all(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
 }
 
+/// Build the UI view of one catalog rule with the given measured size / file count. Every
+/// entry point (`scan`, `catalog_view`, `measure_rule`) goes through here so the DTO fields can
+/// never drift between the full scan and the progressive per-rule scan.
+fn rule_dto(spec: &RuleSpec, m: &Machine, size: u64, count: u64) -> RuleDto {
+    let roots: Vec<String> = spec
+        .roots
+        .iter()
+        .filter(|r| r.exists())
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
+    let available = match spec.kind {
+        RuleKind::Cache => size > 0 || !roots.is_empty(),
+        _ => true,
+    };
+    RuleDto {
+        id: spec.id.to_string(),
+        title: spec.title.to_string(),
+        tier: spec.tier,
+        kind: spec.kind,
+        summary: spec.summary.to_string(),
+        impact: spec.impact.to_string(),
+        why: spec.why.to_string(),
+        docs: spec.docs.to_string(),
+        roots,
+        size,
+        count,
+        available,
+        commands: spec.commands.clone(),
+        needs_admin: spec.needs_admin,
+        action: match spec.kind {
+            RuleKind::Cleanmgr => Some(format!("cleanmgr.exe /d {}:", m.system_drive)),
+            RuleKind::Dism => {
+                Some("Dism.exe /Online /Cleanup-Image /StartComponentCleanup".to_string())
+            }
+            RuleKind::Cache => None,
+        },
+    }
+}
+
+/// The whole catalog as UI metadata without measuring any cache folder (sizes stay 0). The UI
+/// renders this immediately, then fills each row as `measure_rule` finishes.
+pub fn catalog_view(m: &Machine) -> Vec<RuleDto> {
+    catalog::catalog(m)
+        .iter()
+        .map(|spec| rule_dto(spec, m, 0, 0))
+        .collect()
+}
+
+/// Measure one rule (read-only) and return its complete UI DTO. Unknown ids are rejected.
+pub fn measure_rule(rule_id: &str, m: &Machine) -> Result<RuleDto, String> {
+    let specs = catalog::catalog(m);
+    let spec = specs
+        .iter()
+        .find(|r| r.id == rule_id)
+        .ok_or_else(|| format!("Unknown cleanup rule: {rule_id}"))?;
+    let (size, count) = fsops::rule_stats(spec, m);
+    Ok(rule_dto(spec, m, size, count))
+}
+
 /// Measure every rule and return the UI report.
 pub fn scan(m: &Machine) -> CleanupReport {
     let started = std::time::Instant::now();
@@ -365,10 +424,6 @@ pub fn scan(m: &Machine) -> CleanupReport {
     let mut total_safe = 0u64;
     let mut total_rebuildable = 0u64;
     for (spec, (size, count)) in specs.iter().zip(stats) {
-        let available = match spec.kind {
-            RuleKind::Cache => size > 0 || spec.roots.iter().any(|r| r.exists()),
-            _ => true,
-        };
         if spec.kind == RuleKind::Cache {
             match spec.tier {
                 Tier::Safe => total_safe += size,
@@ -376,34 +431,7 @@ pub fn scan(m: &Machine) -> CleanupReport {
                 Tier::System => {}
             }
         }
-        rules.push(RuleDto {
-            id: spec.id.to_string(),
-            title: spec.title.to_string(),
-            tier: spec.tier,
-            kind: spec.kind,
-            summary: spec.summary.to_string(),
-            impact: spec.impact.to_string(),
-            why: spec.why.to_string(),
-            docs: spec.docs.to_string(),
-            roots: spec
-                .roots
-                .iter()
-                .filter(|r| r.exists())
-                .map(|r| r.to_string_lossy().into_owned())
-                .collect(),
-            size,
-            count,
-            available,
-            commands: spec.commands.clone(),
-            needs_admin: spec.needs_admin,
-            action: match spec.kind {
-                RuleKind::Cleanmgr => Some(format!("cleanmgr.exe /d {}:", m.system_drive)),
-                RuleKind::Dism => {
-                    Some("Dism.exe /Online /Cleanup-Image /StartComponentCleanup".to_string())
-                }
-                RuleKind::Cache => None,
-            },
-        });
+        rules.push(rule_dto(spec, m, size, count));
     }
     CleanupReport {
         rules,
