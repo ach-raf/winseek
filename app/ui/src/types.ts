@@ -707,12 +707,6 @@ export interface CleanupRule {
   /** Exact elevated command (system rules only). */
   action: string | null;
 }
-export interface CleanupReport {
-  rules: CleanupRule[];
-  total_safe: number;
-  total_rebuildable: number;
-  scanned_ms: number;
-}
 export interface CleanupPreviewEntry { path: string; size: number; is_dir: boolean; files: number; modified: number | null }
 export interface CleanupPreview {
   rule_id: string;
@@ -952,8 +946,10 @@ export interface Backend {
   diskUsage(path: string, limit?: number): Promise<DiskUsage>;
   /** File types and biggest files under a folder (walks the subtree: ask only when shown). */
   diskUsageDetail(path: string, topFiles?: number): Promise<UsageDetail>;
-  /** Measure every system-cache cleanup rule on this machine (read-only). */
-  cleanupScan(): Promise<CleanupReport>;
+  /** The cleanup catalog (metadata only, no folder walking): renders before any measuring starts. */
+  cleanupCatalog(): Promise<CleanupRule[]>;
+  /** Measure one cleanup rule on this machine (read-only); cache rows fill in as these resolve. */
+  cleanupScanRule(ruleId: string): Promise<CleanupRule>;
   /** Exact contents a cache rule would permanently delete right now (capped list for the UI). */
   cleanupPreview(ruleId: string): Promise<CleanupPreview>;
   /** Permanently delete the selected cache rules after the UI confirmed; files in use are skipped and reported. */

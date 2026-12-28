@@ -32,16 +32,61 @@ export const TIER_META: Record<CleanupTier, TierMeta> = {
   },
 };
 
-/** Rules worth showing: cache rules only when they exist on disk with something to remove; system
- *  rules always (they open Windows' own tools). */
-export function visibleRules(rules: CleanupRule[]): CleanupRule[] {
-  return rules.filter((r) => (r.kind === "cache" ? r.available && r.size > 0 : r.available));
+export type CleanupRowState = "pending" | "failed" | "ready";
+
+export interface CleanupRow {
+  rule: CleanupRule;
+  state: CleanupRowState;
 }
 
-/** Split the report into the three tier sections, preserving catalog order inside each. */
-export function groupRules(rules: CleanupRule[]): Record<CleanupTier, CleanupRule[]> {
-  const out: Record<CleanupTier, CleanupRule[]> = { safe: [], rebuildable: [], system: [] };
-  for (const r of rules) out[r.tier].push(r);
+/** Rows for the progressive Caches & system list. The catalog renders at once: cache rules whose
+ *  measurement has not landed stay visible as `pending` placeholders, a failed measurement stays
+ *  visible as `failed` (never silently dropped), and a measured cache rule only shows when it is
+ *  available with something to remove. System tools need no measurement and are always `ready`. */
+export function progressRows(
+  catalog: CleanupRule[],
+  measured: ReadonlyMap<string, CleanupRule>,
+  failed: ReadonlySet<string>,
+): CleanupRow[] {
+  const out: CleanupRow[] = [];
+  for (const rule of catalog) {
+    if (rule.kind !== "cache") {
+      if (rule.available) out.push({ rule, state: "ready" });
+      continue;
+    }
+    const m = measured.get(rule.id);
+    if (m) {
+      if (m.available && m.size > 0) out.push({ rule: m, state: "ready" });
+    } else if (failed.has(rule.id)) {
+      out.push({ rule, state: "failed" });
+    } else {
+      out.push({ rule, state: "pending" });
+    }
+  }
+  return out;
+}
+
+/** Partial totals from whichever cache rules have reported so far; they grow as rows arrive. */
+export function cleanupTotals(
+  catalog: CleanupRule[],
+  measured: ReadonlyMap<string, CleanupRule>,
+): { safe: number; rebuildable: number } {
+  let safe = 0;
+  let rebuildable = 0;
+  for (const rule of catalog) {
+    if (rule.kind !== "cache") continue;
+    const m = measured.get(rule.id);
+    if (!m) continue;
+    if (rule.tier === "safe") safe += m.size;
+    else if (rule.tier === "rebuildable") rebuildable += m.size;
+  }
+  return { safe, rebuildable };
+}
+
+/** Split the rows into the three tier sections, preserving catalog order inside each. */
+export function groupRows(rows: CleanupRow[]): Record<CleanupTier, CleanupRow[]> {
+  const out: Record<CleanupTier, CleanupRow[]> = { safe: [], rebuildable: [], system: [] };
+  for (const row of rows) out[row.rule.tier].push(row);
   return out;
 }
 

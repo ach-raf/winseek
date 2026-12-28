@@ -59,8 +59,10 @@ export const qk = {
   spaceDir: (p: string) => ["space", "dir", p] as const,
   /** One Space folder's type / biggest-files detail. */
   spaceDetail: (p: string) => ["space", "detail", p] as const,
-  /** System-cache cleanup scan (Clean up → Caches & system). */
-  cleanupScan: ["cleanup", "scan"] as const,
+  /** System-cache cleanup catalog (Clean up → Caches & system): metadata only, shown at once. */
+  cleanupCatalog: ["cleanup", "catalog"] as const,
+  /** One cleanup rule's measurement; rows appear/fill in as each rule finishes. */
+  cleanupRule: (ruleId: string) => ["cleanup", "rule", ruleId] as const,
   /** Exact contents one cache rule would delete. */
   cleanupPreview: (ruleId: string) => ["cleanup", "preview", ruleId] as const,
   /** One meaning-search answer (popup), pinned to the popup epoch (re-show), the typed text and the plan. */

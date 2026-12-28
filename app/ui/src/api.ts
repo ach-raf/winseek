@@ -1,6 +1,6 @@
 import { parseMode, type ViewMode, type ViewState } from "./viewMode";
 import type { Behavior, BehaviorState } from "./windowBehavior";
-import type { Backend, Catalog, CleanupPreview, CleanupReport, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, ImportReport, IndexHours, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
+import type { Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, DictProgress, DictResult, DiskUsage, SystemRunResult, UsageDetail, AgentConfig, AgentLogEntry, AgentPathState, Collection, DupGroup, Hit, HitBox, Hotkeys, IgnoreList, ImportReport, IndexHours, LaunchCfg, LaunchCounts, LaunchHit, LibImage, McpPath, NearState, ParsedDoc, PreviewInfo, ModelsDone, FsDelta, ModelsPlan, ModelsProgress, Profile, RerankSet, SemanticResult, ServiceState, ThumbBatch, TlPick, TlRow, TlSummary, StatusPage, Tier1Status, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
 
 interface TauriGlobal {
   core: {
@@ -182,7 +182,8 @@ function tauriBackend(t: TauriGlobal): Backend {
     libraryBigFiles: (limit) => inv<Hit[]>("library_big_files", { limit }),
     diskUsage: (path, limit) => inv<DiskUsage>("disk_usage", { path, limit: limit ?? 0 }),
     diskUsageDetail: (path, topFiles) => inv<UsageDetail>("disk_usage_detail", { path, topFiles: topFiles ?? 100 }),
-    cleanupScan: () => inv<CleanupReport>("cleanup_scan"),
+    cleanupCatalog: () => inv<CleanupRule[]>("cleanup_catalog"),
+    cleanupScanRule: (ruleId) => inv<CleanupRule>("cleanup_scan_rule", { ruleId }),
     cleanupPreview: (ruleId) => inv<CleanupPreview>("cleanup_preview", { ruleId }),
     cleanupDelete: (ruleIds) => inv<CleanupRun>("cleanup_delete", { ruleIds }),
     cleanupRunSystem: (ruleId) => inv<SystemRunResult>("cleanup_run_system", { ruleId }),

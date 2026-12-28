@@ -1593,11 +1593,19 @@ export const mockBackend: Backend = {
     await sleep(120);
     return mockUsageDetail(path, topFiles, usageTree());
   },
-  async cleanupScan() {
-    await sleep(200);
-    const rules: CleanupRule[] = cleanupDefs.map((r) => ({ ...r, size: cleanupSizes[r.id] ?? r.size, available: r.kind !== "cache" || (cleanupSizes[r.id] ?? r.size) > 0 }));
-    const sum = (tier: CleanupRule["tier"]) => rules.filter((r) => r.tier === tier && r.kind === "cache").reduce((a, r) => a + r.size, 0);
-    return { rules, total_safe: sum("safe"), total_rebuildable: sum("rebuildable"), scanned_ms: 200 };
+  async cleanupCatalog() {
+    await sleep(30);
+    // Metadata only, like the real command: sizes stay 0 until each rule is measured.
+    return cleanupDefs.map((r) => ({ ...r, size: 0, count: 0 }));
+  },
+  async cleanupScanRule(ruleId) {
+    const r = cleanupDefs.find((x) => x.id === ruleId);
+    if (!r) throw new Error(`Unknown cleanup rule: ${ruleId}`);
+    // Staggered delays so the browser preview shows rows filling in one by one.
+    const idx = cleanupDefs.indexOf(r);
+    await sleep(r.kind === "cache" ? 150 + ((idx * 131) % 900) : 10);
+    const size = cleanupSizes[r.id] ?? r.size;
+    return { ...r, size, available: r.kind !== "cache" || size > 0 };
   },
   async cleanupPreview(ruleId): Promise<CleanupPreview> {
     await sleep(90);
