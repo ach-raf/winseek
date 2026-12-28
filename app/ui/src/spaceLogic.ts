@@ -152,10 +152,9 @@ const rootEntry = (path: string, d: DiskUsage): UsageEntry => {
   return { name, path, is_dir: true, kind: 0, size: d.size, files: d.files, folders: d.folders, mtime: null };
 };
 
-/** The visible tree: the root, then each open folder's children (biggest first) under it. */
-export function flattenTree(root: string, get: (p: string) => DiskUsage | undefined, open: ReadonlySet<string>): TreeRow[] {
+function walkTree(root: string, get: (p: string) => DiskUsage | undefined, open: ReadonlySet<string>, includeRoot: boolean): TreeRow[] {
   const rd = get(root);
-  if (!rd) return [{ key: "busy:" + root, type: "busy", depth: 0, base: 0 }];
+  if (!rd) return includeRoot ? [{ key: "busy:" + root, type: "busy", depth: 0, base: 0 }] : [];
   const out: TreeRow[] = [];
   const walk = (e: UsageEntry, depth: number, base: number) => {
     const isOpen = e.is_dir && open.has(e.path);
@@ -166,8 +165,22 @@ export function flattenTree(root: string, get: (p: string) => DiskUsage | undefi
     for (const c of d.entries) walk(c, depth + 1, d.size);
     if (d.more > 0) out.push({ key: "more:" + e.path, type: "more", depth: depth + 1, base: d.size, more: { count: d.more, size: d.more_size } });
   };
-  walk(rootEntry(root, rd), 0, rd.size);
+  if (includeRoot) walk(rootEntry(root, rd), 0, rd.size);
+  else {
+    for (const c of rd.entries) walk(c, 0, rd.size);
+    if (rd.more > 0) out.push({ key: "more:" + root, type: "more", depth: 0, base: rd.size, more: { count: rd.more, size: rd.more_size } });
+  }
   return out;
+}
+
+/** The visible tree: the root, then each open folder's children (biggest first) under it. */
+export function flattenTree(root: string, get: (p: string) => DiskUsage | undefined, open: ReadonlySet<string>): TreeRow[] {
+  return walkTree(root, get, open, true);
+}
+
+/** The visible contents of `root` without repeating the folder's own row (top level starts at depth 0). */
+export function flattenContents(root: string, get: (p: string) => DiskUsage | undefined, open: ReadonlySet<string>): TreeRow[] {
+  return walkTree(root, get, open, false);
 }
 
 export const pct = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);

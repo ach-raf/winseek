@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chainTo, crumbs, driveTitle, flattenTree, formatPct, isHidden, parentPath, selectionBytes, squarify, tileItems, within, withoutHidden } from "./spaceLogic.ts";
+import { chainTo, crumbs, driveTitle, flattenContents, flattenTree, formatPct, isHidden, parentPath, selectionBytes, squarify, tileItems, within, withoutHidden } from "./spaceLogic.ts";
 import type { DiskUsage, UsageEntry } from "./types.ts";
 
 const ent = (name: string, size: number, dir = false, base = "C:\\x"): UsageEntry =>
@@ -93,6 +93,26 @@ test("flattenTree shows the root, open folders' children, loading rows and the m
   assert.deepEqual(loading.map((r) => `${r.depth}:${r.type}:${r.entry?.name ?? ""}`).slice(0, 5), ["0:node:C:", "1:node:Users", "2:node:Me", "3:busy:", "2:node:Pub"]);
   assert.equal(loading[2]?.base, users.size);
   assert.equal(flattenTree("D:\\", get, new Set())[0]?.type, "busy");
+});
+
+test("flattenContents lists what is inside a folder without repeating the folder row", () => {
+  const root = usage([ent("Pics", 700, true, "C:\\x"), ent("notes.txt", 300, false, "C:\\x")], 2, 20, "C:\\x");
+  const pics = usage([ent("cat.jpg", 500, false, "C:\\x\\Pics"), ent("dog.jpg", 200, false, "C:\\x\\Pics")], 0, 0, "C:\\x\\Pics");
+  const data: Record<string, DiskUsage> = { "C:\\x": root, "C:\\x\\Pics": pics };
+  const get = (p: string) => data[p];
+
+  const closed = flattenContents("C:\\x", get, new Set());
+  assert.deepEqual(closed.map((r) => `${r.depth}:${r.type}:${r.entry?.name ?? ""}`), ["0:node:Pics", "0:node:notes.txt", "0:more:"]);
+  assert.equal(closed[0]?.base, root.size);
+  assert.equal(closed[2]?.more?.count, 2);
+
+  const open = flattenContents("C:\\x", get, new Set(["C:\\x\\Pics"]));
+  assert.deepEqual(open.map((r) => `${r.depth}:${r.type}:${r.entry?.name ?? ""}`), ["0:node:Pics", "1:node:cat.jpg", "1:node:dog.jpg", "0:node:notes.txt", "0:more:"]);
+
+  const busy = flattenContents("C:\\x", (p) => (p === "C:\\x" ? root : undefined), new Set(["C:\\x\\Pics"]));
+  assert.equal(busy.find((r) => r.key === "busy:C:\\x\\Pics")?.depth, 1);
+  assert.equal(busy.filter((r) => r.type === "node").length, 2);
+  assert.deepEqual(flattenContents("D:\\", get, new Set()), []);
 });
 
 test("selectionBytes sums the batch from the picked-sizes map", () => {

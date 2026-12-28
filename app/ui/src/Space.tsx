@@ -1,23 +1,23 @@
 import { KeyHints } from "./Hint";
 import { useStoredValue } from "./hooks";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Backend, DiskUsage, DriveSpace, Hit, UsageDetail, UsageEntry, UsageType } from "./types";
-import { qk, refreshSpace } from "./qk";
+import { qk } from "./qk";
 import type { LibActions } from "./Gallery";
 import { FileIcon } from "./FileIcon";
+import { FolderTree, useFolderUsage } from "./FolderTree";
 import { errText, formatDate, formatSize } from "./format";
 import { IChevL, IUp, IRefresh, ICopy } from "./icons";
-import { uniformRange, nameMatches, rangedBatch, toggledBatch, type SelMod } from "./libraryLogic";
+import { nameMatches, rangedBatch, toggledBatch, type SelMod } from "./libraryLogic";
 import { NameFilter } from "./NameFilter";
 import {
   KINDS, chainTo, crumbs, detailWithoutHidden, driveTitle, flattenTree, formatPct, kindTotals, parentPath, pct, selectionBytes, squarify, tileItems,
-  within, withoutHidden, type Rest, type TileItem, type TreeRow,
+  within, type Rest, type TileItem,
 } from "./spaceLogic";
 
 const num = (n: number) => n.toLocaleString("en-US");
 const kc = (k: number): CSSProperties => ({ "--kc": `var(--k${k in KINDS ? k : 0})` } as CSSProperties);
-const ROW_H = 32;
 
 type Tab = "tree" | "types" | "files";
 const TABS: { id: Tab; label: string }[] = [
@@ -95,27 +95,10 @@ export function Space({ backend, hidden, actions, epoch, lead, start }: {
     if (!root) return [""];
     return [...new Set(["", root, focus, ...open, ...wanted])];
   }, [root, focus, open, wanted]);
-  const dirQs = useQueries({
-    queries: dirPaths.map((p) => ({
-      queryKey: qk.spaceDir(p),
-      queryFn: () => backend.diskUsage(p),
-      enabled: p === "" || !!root,
-    })),
-  });
-  const dirData = useMemo(() => {
-    const m = new Map<string, DiskUsage>();
-    dirPaths.forEach((p, i) => { const d = dirQs[i]?.data; if (d) m.set(p, d); });
-    return m;
-  }, [dirPaths, dirQs]);
+  const { dirQs, get, err: dirErr, staleKeys, again } = useFolderUsage(backend, dirPaths, hidden);
   const detailQ = useQuery({ queryKey: qk.spaceDetail(focus), queryFn: () => backend.diskUsageDetail(focus, 100), enabled: !!root && tab !== "tree" });
-  const rawErr = dirQs.find((q) => q.error)?.error ?? detailQ.error;
-  const err = rawErr ? errText(rawErr) : null;
+  const err = dirErr ?? (detailQ.error ? errText(detailQ.error) : null);
 
-  // `get` reads the shared query cache; every consumer (tree rows, treemap layout, tiles) goes through it.
-  const get = useCallback((p: string): DiskUsage | undefined => {
-    const d = dirData.get(p);
-    return d ? withoutHidden(d, hidden) : undefined;
-  }, [dirData, hidden]);
   /** The treemap layout asks for nested folders: read them into the same cache. */
   const want = useCallback((p: string) => {
     setWanted((s) => (s.has(p) ? s : new Set(s).add(p)));
@@ -125,7 +108,6 @@ export function Space({ backend, hidden, actions, epoch, lead, start }: {
   // The index changed (recycled something, undo, new scan) or the Refresh button: every roll-up and detail
   // on screen is read again; cached answers keep rendering meanwhile. The invalidation is the signal — the
   // old code re-read on a guessed fixed 1.5 s timer instead.
-  const again = useCallback(() => { refreshSpace(qc); }, [qc]);
   const firstEpoch = useRef(epoch);
   useEffect(() => { if (epoch !== firstEpoch.current) again(); }, [epoch, again]);
 
@@ -134,11 +116,6 @@ export function Space({ backend, hidden, actions, epoch, lead, start }: {
   // only the stale answers are read again, every 1.5 s, bounded (a wedged service cannot spin the
   // screen forever). Any answer landing meanwhile (a delta's re-read) restarts the wait, and once
   // that answer is fresh the loop is over.
-  const staleKeys = useMemo(() => {
-    const out: string[] = [];
-    dirPaths.forEach((p, i) => { if (dirQs[i]?.data?.fresh === false) out.push(p); });
-    return out;
-  }, [dirPaths, dirQs]);
   const staleDetail = detailQ.data?.fresh === false;
   const staleNow = staleKeys.length > 0 || staleDetail;
   const landedAt = dirQs.reduce((a, q) => Math.max(a, q.dataUpdatedAt), detailQ.dataUpdatedAt);
@@ -317,7 +294,7 @@ export function Space({ backend, hidden, actions, epoch, lead, start }: {
             />
           </div>
           {tab === "tree" && (
-            <Tree
+            <FolderTree
               backend={backend} rows={rows} on={isOn} lead={sel} order={treeOrder} focus={focus}
               onPick={(e, mod) => { if (pick(e, mod)) { if (e.is_dir) setFocus(e.path); if (e.is_dir && (e.files > 0 || e.folders > 0)) toggle(e.path); } }}
               onToggle={toggle} onEnter={(e) => (e.is_dir ? enterRoot(e.path) : actions.open(e.path))}
@@ -463,70 +440,6 @@ function Drives({ data, onGo }: { data: DiskUsage; onGo: (p: string) => void }) 
           );
         })}
         {data.entries.length === 0 && <div className="su-none">No drives are indexed yet.</div>}
-      </div>
-    </div>
-  );
-}
-
-// ---- the folder tree --------------------------------------------------------------------------------------------
-
-function Tree({ backend, rows, on, lead, order, focus, onPick, onToggle, onEnter, onMenu }: {
-  backend: Backend; rows: TreeRow[]; on: (p: string) => boolean; lead: string | null; order: string[]; focus: string;
-  onPick: (e: UsageEntry, mod?: SelMod) => void; onToggle: (p: string) => void; onEnter: (e: UsageEntry) => void; onMenu: (e: UsageEntry, x: number, y: number) => void;
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  const [top, setTop] = useState(0);
-  const [h, setH] = useState(400);
-  useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setH(el.clientHeight));
-    ro.observe(el); setH(el.clientHeight);
-    return () => ro.disconnect();
-  }, []);
-
-  const leadLow = lead?.toLowerCase();
-  const idx = leadLow ? rows.findIndex((r) => r.type === "node" && r.entry!.path.toLowerCase() === leadLow) : -1;
-  // keep the selection on screen when it moves (keyboard, a treemap click, "show in folder")
-  useEffect(() => {
-    const el = box.current;
-    if (!el || idx < 0) return;
-    if (idx * ROW_H < el.scrollTop) el.scrollTop = idx * ROW_H;
-    else if ((idx + 1) * ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = (idx + 1) * ROW_H - el.clientHeight;
-  }, [idx, lead]);
-
-  const [from, to] = uniformRange(rows.length, ROW_H, top, h);
-  return (
-    <div className="su-tree" ref={box} onScroll={(e) => setTop(e.currentTarget.scrollTop)} role="tree" aria-label="Folders">
-      <div style={{ height: rows.length * ROW_H, position: "relative" }}>
-        {rows.slice(from, to).map((r, k) => {
-          const y = (from + k) * ROW_H;
-          const pad = { paddingLeft: 8 + r.depth * 16 };
-          if (r.type === "busy") return <div key={r.key} className="su-tr dim" style={{ top: y, height: ROW_H, ...pad }}><span className="spin" aria-label="Loading" /></div>;
-          if (r.type === "more") return <div key={r.key} className="su-tr dim" style={{ top: y, height: ROW_H, ...pad }}><span className="su-car" />+ {num(r.more!.count)} smaller items · {formatSize(r.more!.size)}</div>;
-          const e = r.entry!;
-          const p = pct(e.size, r.base);
-          const picked = on(e.path);
-          const isLead = lead != null && e.path.toLowerCase() === leadLow;
-          return (
-            <div
-              key={r.key} role="treeitem" aria-expanded={e.is_dir ? !!r.open : undefined} aria-selected={picked}
-              className={"su-tr" + (picked ? " on" : "") + (isLead ? " lead" : "") + (e.path === focus ? " foc" : "")}
-              style={{ top: y, height: ROW_H, ...pad, ...kc(e.kind) }}
-              onClick={(ev) => onPick(e, { ctrl: ev.ctrlKey, shift: ev.shiftKey, order })} onDoubleClick={() => onEnter(e)}
-              onContextMenu={(ev) => { ev.preventDefault(); onPick(e, { ctx: true, order }); onMenu(e, ev.clientX, ev.clientY); }}
-              title={`${e.path}\n${formatSize(e.size)} · ${num(e.files)} file${e.files === 1 ? "" : "s"}`}
-            >
-              {e.is_dir && (e.files > 0 || e.folders > 0)
-                ? <button className={"su-car" + (r.open ? " open" : "")} tabIndex={-1} aria-label={r.open ? "Collapse" : "Expand"} onClick={(ev) => { ev.stopPropagation(); onToggle(e.path); }}><IChevL size={12} /></button>
-                : <span className="su-car" />}
-              <FileIcon name={e.name} isDir={e.is_dir} src={e.is_dir ? null : backend.iconUrl(e.path, false, false)} />
-              <span className="su-tn">{e.name}</span>
-              <span className="su-tp"><i style={{ width: `${Math.min(100, p)}%` }} /><em>{formatPct(p)}</em></span>
-              <span className="su-ts">{formatSize(e.size) || "0 B"}</span>
-            </div>
-          );
-        })}
       </div>
     </div>
   );
