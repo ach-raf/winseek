@@ -1,7 +1,11 @@
-// Browser-preview disk usage: a small synthetic file system, rolled up the way the name service does it.
+// Browser-preview disk usage: a small synthetic file system, rolled up the way the name service does it,
+// merged with the mock file database so every folder in the mock search index has real contents.
 import type { DiskUsage, UsageDetail, UsageEntry, UsageType } from "./types";
 
 interface N { name: string; kids?: N[]; size?: number; kind?: number }
+
+export interface MockDbEntry { name: string; path: string; dir: boolean; size: number; mtime: number; kind: number }
+export interface UsageStat { size: number; files: number; folders: number }
 
 const MB = 1024 * 1024;
 const GB = 1024 * MB;
@@ -64,41 +68,6 @@ const TREES: Record<string, N> = {
     f("pagefile.sys", 9 * GB)),
 };
 
-const sizeOf = (n: N): number => (n.kids ? n.kids.reduce((a, k) => a + sizeOf(k), 0) : n.size ?? 0);
-const countOf = (n: N): [number, number] => {
-  if (!n.kids) return [1, 0];
-  let files = 0, folders = 0;
-  for (const k of n.kids) { const [a, b] = countOf(k); files += a; folders += b + (k.kids ? 1 : 0); }
-  return [files, folders];
-};
-function eachFile(n: N, fn: (leaf: N, path: string) => void, path: string): void {
-  for (const k of n.kids ?? []) {
-    const p = `${path.replace(/\\$/, "")}\\${k.name}`;
-    if (k.kids) eachFile(k, fn, p); else fn(k, p);
-  }
-}
-function dominantKind(n: N): number {
-  const by = new Array(8).fill(0) as number[];
-  const walk = (x: N) => { for (const k of x.kids ?? []) { if (k.kids) walk(k); else by[kindOf(k.name)] = (by[kindOf(k.name)] ?? 0) + (k.size ?? 0); } };
-  walk(n);
-  let best = 0;
-  for (let i = 1; i < 8; i++) if ((by[i] ?? 0) > (by[best] ?? 0)) best = i;
-  return best;
-}
-
-function find(path: string): { node: N; path: string } | null {
-  const parts = path.split(/[\\/]/).filter(Boolean);
-  const root = TREES[parts[0]?.[0]?.toUpperCase() ?? ""];
-  if (!root) return null;
-  let node = root;
-  for (const p of parts.slice(1)) {
-    const next = node.kids?.find((k) => k.kids && k.name.toLowerCase() === p.toLowerCase());
-    if (!next) return null;
-    node = next;
-  }
-  return { node, path: parts.length === 1 ? `${parts[0]}\\` : parts.join("\\") };
-}
-
 const MTIME = Date.now() - 40 * 86400000;
 const GBd = 1024 ** 3;
 const DRIVES = [
@@ -110,59 +79,193 @@ const DRIVES = [
   { letter: "H", total: 256061 * 1024 ** 2, free: 1933 * 1024 ** 2, label: "Scratch" },
 ];
 
-const catsOf = (n: N): number[] => {
-  const by = new Array(8).fill(0) as number[];
-  const walk = (x: N) => { for (const k of x.kids ?? []) { if (k.kids) walk(k); else by[kindOf(k.name)] = (by[kindOf(k.name)] ?? 0) + (k.size ?? 0); } };
-  walk(n);
-  return by;
-};
+// ---- unified tree ---------------------------------------------------------------------------------------------
 
-export function mockDiskUsage(path: string, limit = 400): DiskUsage {
-  if (!path.trim()) {
-    const entries: UsageEntry[] = Object.values(TREES).map((t) => {
-      const [files, folders] = countOf(t);
-      return { name: t.name, path: `${t.name}\\`, is_dir: true, kind: dominantKind(t), size: sizeOf(t), files, folders, mtime: null };
-    }).sort((a, b) => a.name.localeCompare(b.name));
+interface Roll { size: number; files: number; folders: number; mtime: number | null; cats: number[]; kind: number }
+interface UNode {
+  name: string;
+  path: string;
+  dir: boolean;
+  kids: Map<string, UNode>;
+  mtime: number | null;
+  size: number;
+  kind: number;
+  roll?: Roll;
+}
+export interface UsageTree { root: UNode; byPath: Map<string, UNode> }
+
+/** Case-insensitive lookup key: forward slashes and redundant separators folded, trailing slash dropped. */
+function normKey(p: string): string {
+  let s = p.trim().replace(/\//g, "\\").replace(/\\+/g, "\\");
+  if (!s) return "";
+  if (/^[A-Za-z]:\\?$/.test(s)) return `${s.slice(0, 2)}\\`.toLowerCase();
+  s = s.replace(/\\+$/, "");
+  return s.toLowerCase();
+}
+
+const synthMtime = (name: string) => MTIME - ((name.length * 7919) % 400) * 86400000 / 4;
+
+function synthNode(n: N, path: string): UNode {
+  if (n.kids) {
+    const kids = new Map<string, UNode>();
+    for (const k of n.kids) {
+      const kp = path.endsWith("\\") ? path + k.name : `${path}\\${k.name}`;
+      kids.set(k.name.toLowerCase(), synthNode(k, kp));
+    }
+    return { name: n.name, path, dir: true, kids, mtime: null, size: 0, kind: 0 };
+  }
+  return { name: n.name, path, dir: false, kids: new Map(), mtime: synthMtime(n.name), size: n.size ?? 0, kind: kindOf(n.name) };
+}
+
+/** Merge the synthetic Clean up trees with the mock DB: every DB path (and folder implied by one) joins the tree. */
+export function buildUsageTree(db: readonly MockDbEntry[]): UsageTree {
+  const root: UNode = { name: "", path: "", dir: true, kids: new Map(), mtime: null, size: 0, kind: 0 };
+  const byPath = new Map<string, UNode>([["", root]]);
+  const index = (n: UNode) => {
+    byPath.set(normKey(n.path), n);
+    for (const k of n.kids.values()) index(k);
+  };
+  for (const t of Object.values(TREES)) {
+    const node = synthNode(t, `${t.name}\\`);
+    root.kids.set(node.name.toLowerCase(), node);
+    index(node);
+  }
+  const addDir = (parent: UNode, seg: string, path: string): UNode => {
+    const node: UNode = { name: seg, path, dir: true, kids: new Map(), mtime: null, size: 0, kind: 0 };
+    parent.kids.set(seg.toLowerCase(), node);
+    byPath.set(normKey(path), node);
+    return node;
+  };
+  for (const e of db) {
+    const raw = e.path.trim();
+    if (!raw) continue;
+    const key = normKey(raw);
+    if (key === "" || byPath.has(key)) continue; // already in the synthetic tree or an earlier DB entry
+    const parts = raw.replace(/\//g, "\\").split("\\").filter(Boolean);
+    const drive = (parts[0] ?? "").toUpperCase();
+    if (!/^[A-Z]:$/.test(drive) || parts.length < 2) continue;
+    const drivePath = `${drive}\\`;
+    let cur = byPath.get(normKey(drivePath)) ?? addDir(root, drive, drivePath);
+    let curPath = cur.path;
+    const segs = parts.slice(1);
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i]!.trim();
+      if (!seg) break;
+      const last = i === segs.length - 1;
+      const k = seg.toLowerCase();
+      const existing = cur.kids.get(k);
+      if (existing) {
+        if (!existing.dir) break; // a file already owns this path
+        cur = existing;
+        curPath = existing.path;
+        continue;
+      }
+      const childPath = curPath.endsWith("\\") ? curPath + seg : `${curPath}\\${seg}`;
+      if (last && !e.dir) {
+        const file: UNode = { name: seg, path: childPath, dir: false, kids: new Map(), mtime: Math.floor(e.mtime), size: e.size, kind: kindOf(seg) };
+        cur.kids.set(k, file);
+        byPath.set(normKey(childPath), file);
+      } else {
+        const dir = addDir(cur, seg, childPath);
+        cur = dir;
+        curPath = dir.path;
+      }
+    }
+  }
+  return { root, byPath };
+}
+
+function roll(n: UNode): Roll {
+  if (n.roll) return n.roll;
+  if (!n.dir) {
+    const cats = new Array<number>(8).fill(0);
+    cats[n.kind] = n.size;
+    return (n.roll = { size: n.size, files: 1, folders: 0, mtime: n.mtime, cats, kind: n.kind });
+  }
+  let size = 0, files = 0, folders = 0, mtime: number | null = null;
+  const cats = new Array<number>(8).fill(0);
+  for (const k of n.kids.values()) {
+    const r = roll(k);
+    size += r.size;
+    files += r.files;
+    folders += r.folders + (k.dir ? 1 : 0);
+    if (r.mtime !== null && (mtime === null || r.mtime > mtime)) mtime = r.mtime;
+    for (let i = 0; i < 8; i++) cats[i] = (cats[i] ?? 0) + (r.cats[i] ?? 0);
+  }
+  let best = 0;
+  for (let i = 1; i < 8; i++) if ((cats[i] ?? 0) > (cats[best] ?? 0)) best = i;
+  return (n.roll = { size, files, folders, mtime, cats, kind: (cats[best] ?? 0) > 0 ? best : 0 });
+}
+
+function entryOf(n: UNode): UsageEntry {
+  const r = roll(n);
+  return { name: n.name, path: n.path, is_dir: n.dir, kind: r.kind, size: r.size, files: r.files, folders: r.folders, mtime: n.dir ? null : n.mtime };
+}
+
+let syntheticTree: UsageTree | null = null;
+const synthetic = () => (syntheticTree ??= buildUsageTree([]));
+
+export function mockFolderStats(tree: UsageTree, path: string): UsageStat | null {
+  const n = tree.byPath.get(normKey(path));
+  if (!n?.dir) return null;
+  const r = roll(n);
+  return { size: r.size, files: r.files, folders: r.folders };
+}
+
+export function mockDiskUsage(path: string, limit = 400, tree: UsageTree = synthetic()): DiskUsage {
+  const key = normKey(path);
+  if (!key) {
+    const entries = [...tree.root.kids.values()].map(entryOf).sort((a, b) => a.name.localeCompare(b.name));
+    const cats = new Array<number>(8).fill(0);
+    for (const k of tree.root.kids.values()) {
+      const c = roll(k).cats;
+      for (let i = 0; i < 8; i++) cats[i] = (cats[i] ?? 0) + (c[i] ?? 0);
+    }
     return {
       path: "", size: entries.reduce((a, e) => a + e.size, 0), files: entries.reduce((a, e) => a + e.files, 0), folders: entries.reduce((a, e) => a + e.folders, 0),
-      entries, more: 0, more_size: 0, cats: new Array(8).fill(0), drives: DRIVES,
+      entries, more: 0, more_size: 0, cats, drives: DRIVES,
     };
   }
-  const at = find(path);
-  if (!at) throw new Error(`${path} is not in the index.`);
-  const kids = at.node.kids ?? [];
-  const all: UsageEntry[] = kids.map((k) => {
-    const p = `${at.path.replace(/\\$/, "")}\\${k.name}`;
-    const [files, folders] = countOf(k);
-    return { name: k.name, path: p, is_dir: !!k.kids, kind: k.kids ? dominantKind(k) : kindOf(k.name), size: sizeOf(k), files, folders, mtime: k.kids ? null : MTIME - ((k.name.length * 7919) % 400) * 86400000 / 4 };
-  }).sort((a, b) => b.size - a.size);
+  const at = tree.byPath.get(key);
+  if (!at?.dir) throw new Error(`${path} is not in the index.`);
+  const all = [...at.kids.values()].map(entryOf).sort((a, b) => b.size - a.size);
   const cap = limit > 0 ? limit : 400;
-  const [files, folders] = countOf(at.node);
+  const r = roll(at);
   return {
-    path: at.path, size: sizeOf(at.node), files, folders,
+    path: at.path, size: r.size, files: r.files, folders: r.folders,
     entries: all.slice(0, cap), more: Math.max(0, all.length - cap), more_size: all.slice(cap).reduce((a, e) => a + e.size, 0),
-    cats: catsOf(at.node),
+    cats: r.cats.slice(),
     drives: /^[A-Za-z]:\\?$/.test(at.path) ? DRIVES.filter((x) => at.path.toUpperCase().startsWith(x.letter)) : [],
   };
 }
 
-export function mockUsageDetail(path: string, topFiles = 100): UsageDetail {
-  const roots = path.trim() ? [find(path)] : Object.keys(TREES).map((k) => find(`${k}:\\`));
-  const types = new Map<string, UsageType>();
-  const big: { name: string; path: string; size: number }[] = [];
-  for (const at of roots) {
-    if (!at) throw new Error(`${path} is not in the index.`);
-    eachFile(at.node, (leaf, p) => {
-      const ext = extOf(leaf.name);
-      const t = types.get(ext) ?? { ext, kind: kindOf(leaf.name), bytes: 0, files: 0 };
-      t.bytes += leaf.size ?? 0; t.files++;
-      types.set(ext, t);
-      big.push({ name: leaf.name, path: p, size: leaf.size ?? 0 });
-    }, at.path);
+export function mockUsageDetail(path: string, topFiles = 100, tree: UsageTree = synthetic()): UsageDetail {
+  const roots: UNode[] = [];
+  if (path.trim()) {
+    const n = tree.byPath.get(normKey(path));
+    if (!n?.dir) throw new Error(`${path} is not in the index.`);
+    roots.push(n);
+  } else {
+    roots.push(...tree.root.kids.values());
   }
+  const types = new Map<string, UsageType>();
+  const big: { name: string; path: string; size: number; mtime: number }[] = [];
+  const walk = (n: UNode) => {
+    if (!n.dir) {
+      const ext = extOf(n.name);
+      const t = types.get(ext) ?? { ext, kind: kindOf(n.name), bytes: 0, files: 0 };
+      t.bytes += n.size;
+      t.files++;
+      types.set(ext, t);
+      big.push({ name: n.name, path: n.path, size: n.size, mtime: n.mtime ?? MTIME });
+      return;
+    }
+    for (const k of n.kids.values()) walk(k);
+  };
+  for (const n of roots) walk(n);
   return {
     path,
     types: [...types.values()].sort((a, b) => b.bytes - a.bytes).slice(0, 60),
-    biggest: big.sort((a, b) => b.size - a.size).slice(0, topFiles).map((b) => ({ name: b.name, path: b.path, is_dir: false, size: b.size, mtime: MTIME })),
+    biggest: big.sort((a, b) => b.size - a.size).slice(0, topFiles).map((b) => ({ name: b.name, path: b.path, is_dir: false, size: b.size, mtime: b.mtime })),
   };
 }

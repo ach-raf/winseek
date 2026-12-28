@@ -4,7 +4,7 @@ import { mockThumbStream } from "./mockThumbs";
 import { clampMinute, indexHoursBlocks } from "./indexHours";
 import { buildLibrary, tileUrl, type LibFile } from "./mockLibrary";
 import { buildSynth, synthIndex } from "./mockSynth";
-import { mockDiskUsage, mockUsageDetail } from "./mockUsage";
+import { buildUsageTree, mockDiskUsage, mockFolderStats, mockUsageDetail, type UsageTree } from "./mockUsage";
 import type { ViewMode, ViewState } from "./viewMode";
 import { presetOf, type Behavior, type BehaviorState } from "./windowBehavior";
 import type { AgentConfig, AgentLogEntry, AgentPathState, Backend, Catalog, CleanupPreview, CleanupRule, CleanupRun, Collection, DictProgress, DictResult, DupGroup, Filter, Hit, Hotkeys, ImportReport, IndexHours, LaunchCfg, LaunchHit, LaunchItem, LaunchKind, LaunchTarget, LibImage, SourceCfg, SourceRow, TlCounts, TlPick, TlRow, TlSection, TlSummary, McpPath, NearState, ModelGroup, ModelsDone, ModelsPlan, ModelsProgress, PausedReason, ParsedDoc, PreviewInfo, Profile, RerankSet, RerankState, SemanticHit, ServiceState, Sort, StatusPage, Tier1Status, VolumeDetail, VolumeStatus, FolderEstimate, Opened, UpdateCheck, UpdateProgress } from "./types";
@@ -20,20 +20,59 @@ let seed = 0x9e3779b9;
 const rnd = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296; };
 const pick = <T,>(a: T[]): T => { const v = a[Math.floor(rnd() * a.length)]; if (v === undefined) throw new Error("pick from an empty pool"); return v; };
 
+const EXT_KIND: Record<string, number> = Object.fromEntries(EXTS);
+const dbKind = (name: string): number => {
+  const i = name.lastIndexOf(".");
+  return i > 0 ? EXT_KIND[name.slice(i + 1).toLowerCase()] ?? 0 : 0;
+};
+const CHILD_SUBS = ["Originals", "Drafts", "Final", "Attachments", "Review", "Backup"];
+
 const DB: E[] = (() => {
   const now = Date.now();
   const out: E[] = [];
+  const seen = new Set<string>();
+  const add = (dir: string, name: string, isDir: boolean, size: number, mtime: number, kind: number): string | null => {
+    const path = `${dir}\\${name}`;
+    const low = path.toLowerCase();
+    if (seen.has(low)) return null;
+    seen.add(low);
+    out.push({ name, lower: name.toLowerCase(), path, dir: isDir, size, mtime, kind });
+    return path;
+  };
+  /** Give a folder believable contents: direct files plus two subfolders with their own files. */
+  const addChildren = (folderPath: string, stem: string) => {
+    const when = () => now - rnd() * 3e10;
+    const file = (parent: string, name: string, bytes: number) => { add(parent, name, false, Math.round(bytes), when(), dbKind(name)); };
+    file(folderPath, `${stem} notes.txt`, 2_000 + rnd() * 40_000);
+    file(folderPath, `${stem} summary.pdf`, 120_000 + rnd() * 2_000_000);
+    file(folderPath, `${stem} data.xlsx`, 40_000 + rnd() * 600_000);
+    file(folderPath, `${stem} draft.docx`, 80_000 + rnd() * 900_000);
+    file(folderPath, `IMG_${String(1000 + Math.floor(rnd() * 9000))}.jpg`, 900_000 + rnd() * 3_000_000);
+    file(folderPath, `${stem} clip.mp4`, 25_000_000 + rnd() * 180_000_000);
+    file(folderPath, `${stem} archive.zip`, 3_000_000 + rnd() * 40_000_000);
+    const a = pick(CHILD_SUBS);
+    let b = pick(CHILD_SUBS);
+    if (b === a) b = CHILD_SUBS[(CHILD_SUBS.indexOf(a) + 1) % CHILD_SUBS.length] ?? a;
+    for (const sub of [a, b]) {
+      const subPath = add(folderPath, sub, true, 0, when(), 5) ?? `${folderPath}\\${sub}`;
+      const low = sub.toLowerCase();
+      file(subPath, `${stem} ${low}.pdf`, 100_000 + rnd() * 1_800_000);
+      file(subPath, `${stem} ${low} notes.txt`, 1_000 + rnd() * 20_000);
+      file(subPath, `${stem} ${low} preview.jpg`, 400_000 + rnd() * 2_400_000);
+    }
+  };
   for (let i = 0; i < 30000; i++) {
     const dir = `${pick(ROOTS)}\\${pick(SUBS)}`;
     if (i % 40 === 0) {
       const name = `${pick(WORDS)} ${pick(SUBS)}`;
-      out.push({ name, lower: name.toLowerCase(), path: `${dir}\\${name}`, dir: true, size: 0, mtime: now - rnd() * 3e10, kind: 5 });
+      const folderPath = add(dir, name, true, 0, now - rnd() * 3e10, 5);
+      if (folderPath) addChildren(folderPath, name.split(" ")[0] ?? "file");
       continue;
     }
     const [ext, kind] = pick(EXTS);
     const name = kind === 1 ? `IMG_${String(Math.floor(rnd() * 9999)).padStart(4, "0")}.${ext}` : `${pick(WORDS)}_${pick(WORDS)}_${Math.floor(rnd() * 100)}.${ext}`;
     const size = Math.floor(rnd() * 4e6 * (kind === 3 ? 300 : 1)) + 200;
-    out.push({ name, lower: name.toLowerCase(), path: `${dir}\\${name}`, dir: false, size, mtime: now - Math.pow(rnd(), 3) * 3e10, kind });
+    add(dir, name, false, size, now - Math.pow(rnd(), 3) * 3e10, kind);
   }
   return out;
 })();
@@ -64,6 +103,20 @@ const SHOWS = new Map<string, string>();
   ["location map.png", "education poster.png", "scatter plot.png", "vacation 2023.jpg"].forEach((n, i) => add(n, 80 + i));
 }
 const livePaths = () => new Set(DB.map((e) => e.path));
+
+// One cached merged usage tree (synthetic Clean up trees + the mock DB). Mutations bump the version
+// so the next read — hit sizes, Clean up, the folder preview — sees the new state.
+let dbUsageVersion = 0;
+let usageTreeCache: UsageTree | null = null;
+let usageTreeVersion = -1;
+const usageTree = (): UsageTree => {
+  if (!usageTreeCache || usageTreeVersion !== dbUsageVersion) {
+    usageTreeCache = buildUsageTree(DB);
+    usageTreeVersion = dbUsageVersion;
+    console.info("[mock] usage tree rebuilt", { entries: DB.length, version: dbUsageVersion });
+  }
+  return usageTreeCache;
+};
 
 // A portable app without a Start-menu entry, so the launcher's portable-app promotion is visible.
 for (const [name, size] of [["mpv.exe", 52e6], ["mpv.conf", 812], ["mpv-2.dll", 2.4e6]] as [string, number][]) {
@@ -113,7 +166,11 @@ function bringUp() {
 const bin: { e: E; at: number }[] = [];
 
 // Folders report the bytes they hold (the real index adds up every file below them).
-const toHit = (e: E): Hit => ({ name: e.name, path: e.path, is_dir: e.dir, size: e.dir ? (e.lower.length * 7919 % 900 + 12) * 1048576 : e.size, mtime: Math.floor(e.mtime) });
+const toHit = (e: E): Hit => ({
+  name: e.name, path: e.path, is_dir: e.dir,
+  size: e.dir ? mockFolderStats(usageTree(), e.path)?.size ?? 0 : e.size,
+  mtime: Math.floor(e.mtime),
+});
 /** Tier 0 `size:A..B` / `dm:A..B` terms (what the date / size chips are sent as). */
 function rangeTerms(all: string[]): (e: E) => boolean {
   const num = (v: string, d: number) => (v === "" ? d : Number(v));
@@ -977,6 +1034,7 @@ export const mockBackend: Backend = {
       if (i < 0) throw new Error("File not found");
       bin.push({ e: DB.splice(i, 1)[0]!, at: Date.now() }); // i is a proven hit (checked just above)
     }
+    dbUsageVersion++;
     console.info("[mock] recycle", paths);
   },
   async restoreRecycled(paths) {
@@ -986,6 +1044,7 @@ export const mockBackend: Backend = {
       bin.forEach((b, i) => { if (b.e.path === path && (k < 0 || b.at >= (bin[k]?.at ?? -Infinity))) k = i; });
       if (k >= 0) { DB.push(bin.splice(k, 1)[0]!.e); n++; } // k was found by the scan above
     }
+    if (n > 0) dbUsageVersion++;
     console.info("[mock] restore", paths, n);
     return n;
   },
@@ -996,6 +1055,7 @@ export const mockBackend: Backend = {
     const np = path.slice(0, path.lastIndexOf("\\") + 1) + newName;
     if (DB.some((x) => x.path === np)) throw new Error("A file with that name already exists");
     e.name = newName; e.lower = newName.toLowerCase(); e.path = np;
+    dbUsageVersion++;
     console.info("[mock] rename", path, "->", np);
     return np;
   },
@@ -1527,11 +1587,11 @@ export const mockBackend: Backend = {
   },
   async diskUsage(path, limit) {
     await sleep(25);
-    return mockDiskUsage(path, limit);
+    return mockDiskUsage(path, limit, usageTree());
   },
   async diskUsageDetail(path, topFiles) {
     await sleep(120);
-    return mockUsageDetail(path, topFiles);
+    return mockUsageDetail(path, topFiles, usageTree());
   },
   async cleanupScan() {
     await sleep(200);
