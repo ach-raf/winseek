@@ -5322,7 +5322,7 @@ dependencies = [
  "kamadak-exif",
  "pdfium-render",
  "percent-encoding",
- "png 0.17.16",
+ "png 0.18.1",
  "quick-xml",
  "rusqlite",
  "semver",
